@@ -64,6 +64,7 @@ struct Session {
 struct RendApp {
     mode: Mode,
     first_run: bool,
+    onboarding_step: u8,
     model: String,
     model_dir: String,
     filter: String,
@@ -94,6 +95,7 @@ impl Default for RendApp {
         Self {
             mode: Mode::Chat,
             first_run: !paths::config_dir().join("onboarded").exists(),
+            onboarding_step: 0,
             model: String::new(),
             model_dir: paths::models_dir().display().to_string(),
             filter: String::new(),
@@ -328,12 +330,20 @@ impl RendApp {
                 ui.add_space(8.0);
             }
             ui.add_space(28.0);
+            ui.small("START: Models → Chat → Proof");
+            ui.add_space(12.0);
             ui.small("KEEP THE PC. SCALE THE SOFTWARE.");
         });
     }
     fn chat(&mut self, ui: &mut egui::Ui) {
         ui.heading("Local AI");
-        ui.label("Local GGUF through an installed llama-cli engine. Capacity improvement is not yet established.");
+        ui.label("Ask a question using a model stored on this PC. This preview uses an installed local engine; a capacity benefit has not been measured.");
+        if !Path::new(&self.model).is_file() {
+            ui.label("Start by getting a model or choosing one already on your computer.");
+            if ui.button("Choose a model").clicked() {
+                self.mode = Mode::Models;
+            }
+        }
         ui.horizontal(|ui| {
             ui.label("Model");
             ui.text_edit_singleline(&mut self.model);
@@ -348,6 +358,7 @@ impl RendApp {
                 }
             }
         });
+        ui.small("Laptop 8G uses a shorter context and smaller batch. These presets do not yet prove higher capacity.");
         egui::ScrollArea::vertical()
             .max_height(420.0)
             .show(ui, |ui| {
@@ -378,7 +389,8 @@ impl RendApp {
     }
     fn models(&mut self, ui: &mut egui::Ui) {
         ui.heading("Models");
-        ui.label("On-demand weights. Nothing multi-GB is bundled.");
+        ui.label("Step 1 · Choose a local model. This is the file used to answer your questions. Downloads need internet only during setup.");
+        ui.label("Nothing multi-GB is bundled; you can also use a GGUF file you already have.");
         ui.horizontal(|ui| {
             ui.label("Folder");
             ui.text_edit_singleline(&mut self.model_dir);
@@ -446,9 +458,8 @@ impl RendApp {
     }
     fn proof(&mut self, ui: &mut egui::Ui) {
         ui.heading("Proof");
-        ui.label(
-            "Every metric states its plane and method. No FLOPS or hardware replacement claim.",
-        );
+        ui.label("Step 3 · See what Rend actually measured. Computer memory (DRAM) and graphics memory (VRAM) are separate.");
+        ui.label("The current check reads a file through a limited buffer. It cannot yet tell you whether a large model runs faster or fits comfortably.");
         ui.add(
             egui::Slider::new(&mut self.budget_gib, 0.001..=4.0)
                 .text("Rend-owned window ceiling · GiB"),
@@ -490,6 +501,9 @@ impl RendApp {
         ui.small("Default holds up to 2 experts; Dense up to 3, subject to the same budget. This is a structural scan, not measured model admissions.");
         if let Some(p) = &self.proof {
             ui.add_space(16.0);
+            if p.method == "file-window structural scan" {
+                ui.label("File-window check only: the number below compares file bytes read with Rend's own buffer peak. It is not a speed gain or an increase in your PC's RAM.");
+            }
             ui.label(
                 egui::RichText::new(format!(
                     "{} · {}",
@@ -543,7 +557,7 @@ impl RendApp {
     }
     fn genperf(&mut self, ui: &mut egui::Ui) {
         ui.heading("GenPerf");
-        ui.label("Launch an IO-heavy workload through Rend; prefetch is advisory, not a guaranteed gain.");
+        ui.label("Optional · Start a file-heavy app through Rend. It can ask the operating system to prepare a file for reading; results depend on your PC and task.");
         ui.horizontal(|ui| {
             ui.label("Program path");
             ui.text_edit_singleline(&mut self.workload);
@@ -576,6 +590,7 @@ impl RendApp {
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");
+        ui.label("Step 2 · Set up the local model engine, then return to Chat. The engine runs the model on your PC.");
         ui.add(egui::Slider::new(&mut self.temperature, 0.0..=1.5).text("Temperature"));
         ui.label(
             "Engine: set REND_LLAMA_CLI to a local llama-cli; Windows can place it in sidecar/.",
@@ -669,18 +684,60 @@ impl eframe::App for RendApp {
             });
         });
         if self.first_run {
-            egui::Window::new("Effective Capacity").collapsible(false).resizable(false).show(ui.ctx(), |ui| {
-            ui.heading("Keep the PC. Scale the software.");
-            ui.label("Rend measures bounded local residency. File-window Proof is structural; it does not establish faster inference, total RAM expansion, or GPU throughput.");
-            ui.label("Get a model in Models, set a local engine, then test Chat and Proof offline.");
-            if ui.button("Enter Rend").clicked() {
-                let directory = paths::config_dir();
-                match fs::create_dir_all(&directory).and_then(|_| fs::write(directory.join("onboarded"), b"1")) {
-                    Ok(()) => self.first_run = false,
-                    Err(error) => self.notice = format!("Could not save onboarding state: {error}"),
-                }
-            }
-        });
+            egui::Window::new("Set up Rend")
+                .collapsible(false)
+                .resizable(false)
+                .show(ui.ctx(), |ui| {
+                    ui.label(format!("Step {} of 4", self.onboarding_step + 1));
+                    match self.onboarding_step {
+                        0 => {
+                            ui.heading("Keep the PC. Scale the software.");
+                            ui.label("Rend aims to help demanding local tasks work within a memory limit. This preview has not demonstrated faster AI or extra physical RAM.");
+                            ui.label("We'll choose a model, point Rend to a local engine, then try Chat and read Proof together.");
+                        }
+                        1 => {
+                            ui.heading("Choose a model");
+                            ui.label("A model is the file used for local chat. Get the small sample online or use a GGUF file already on your PC.");
+                            if ui.button("Open Models").clicked() {
+                                self.mode = Mode::Models;
+                            }
+                        }
+                        2 => {
+                            ui.heading("Connect the local engine");
+                            ui.label("The engine runs the model on your computer. This preview requires a compatible llama-cli; Settings explains how to provide it.");
+                            if ui.button("Open Settings").clicked() {
+                                self.mode = Mode::Settings;
+                            }
+                        }
+                        _ => {
+                            ui.heading("Try Chat, then read Proof");
+                            ui.label("Chat streams a response from the local engine. Proof currently checks file-window arithmetic only; its ratio does not mean your computer is faster.");
+                            if ui.button("Open Chat").clicked() {
+                                self.mode = Mode::Chat;
+                            }
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if self.onboarding_step > 0 && ui.button("Back").clicked() {
+                            self.onboarding_step -= 1;
+                        }
+                        if self.onboarding_step < 3 {
+                            if ui.button("Next").clicked() {
+                                self.onboarding_step += 1;
+                            }
+                        } else if ui.button("Close guide").clicked() {
+                            let directory = paths::config_dir();
+                            match fs::create_dir_all(&directory)
+                                .and_then(|_| fs::write(directory.join("onboarded"), b"1"))
+                            {
+                                Ok(()) => self.first_run = false,
+                                Err(error) => {
+                                    self.notice = format!("Could not save guide state: {error}")
+                                }
+                            }
+                        }
+                    });
+                });
         }
     }
 }

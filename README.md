@@ -1,6 +1,12 @@
 # Rend
 
-Rend is a greenfield semantic residency prototype for constrained PCs. This tree is **not a shippable accelerator**. It measures an explicit worker-owned memory window and offers Linux advisory IO warming. It does not increase physical RAM, establish inference acceleration, or include a GPU backend.
+**The target product is a semantic residency / scale-in platform for existing 8–16 GiB PCs.** It must run real local workloads under a hard, material-aware DRAM/VRAM ceiling, improve useful capacity and comfort when measured, and prove results per memory plane. The intended result includes real out-of-core GGUF inference, live expert/KV decisions, honest IO optimization, a five-view desktop app, and installable Linux/Windows builds. Its founder's goal is more ambitious than what happens to be in this repository today.
+
+The founder has expanded that goal: an ordinary user with a lagging laptop should get a guided diagnosis and a **measured, task-specific** improvement where possible, while the strategic focus remains workstation and AI-lab scale. That includes CPU contention, runtime scheduling, storage, GPU pressure and thermal behavior, with no universal speed/temperature guarantee. The [runtime blueprint](docs/REND_RUNTIME_BLUEPRINT.md) defines these mechanisms, boundaries, experiments and priority relative to the original SCF work.
+
+**Coding agents: read [AGENTS.md](AGENTS.md), the [founder's original master prompt](docs/FOUNDER_MASTER_PROMPT.md), the [full product contract](docs/PRODUCT_CONTRACT.md) and the [runtime blueprint](docs/REND_RUNTIME_BLUEPRINT.md) before implementing anything.** The [beginner UX contract](docs/BEGINNER_UX.md) adds the founder's requirement for a guided, easy-to-use path from first run through a useful result. [Release checklist](docs/RELEASE_CHECKLIST.md) tracks what remains; [benchmark ledger](docs/BENCHMARKS.md) contains actual measurements. Do **not** redefine Rend as a file scanner, prefetch wrapper or llama.cpp chat UI because those are the pieces currently present.
+
+This tree is **an early prototype, not a shippable accelerator**. It measures an explicit worker-owned memory window and offers Linux advisory IO warming. It does not increase physical RAM, establish inference acceleration, or include a GPU backend. In this build environment, GenPerf and Silent Boost produced no reliable IO gain. A structural CM from a file scan cannot justify the canonical “roughly double effective compute scale” ambition.
 
 ## Build (GUI requires Rust 1.95+; core/CLI require 1.91+)
 
