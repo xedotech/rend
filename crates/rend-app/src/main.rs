@@ -34,7 +34,7 @@ struct RendApp {
     chat_rx: Option<Receiver<String>>, download_rx: Option<Receiver<Result<PathBuf, String>>>,
     generation: String, busy: bool, notice: String, delete_confirm: bool,
     proof: Option<proof::Proof>, proof_history: VecDeque<f64>, budget_gib: f64,
-    moe_dense: bool, workload: String, prefetch_file: String, prefetch: bool,
+    moe_dense: bool, expert_dir: String, workload: String, prefetch_file: String, prefetch: bool,
     watch_dir: String, boost_enabled: bool, license_file: String,
 }
 impl Default for RendApp {
@@ -42,7 +42,7 @@ impl Default for RendApp {
         Self { mode: Mode::Chat, first_run: true, model: String::new(), model_dir: "models".into(), filter: String::new(),
             prompt: String::new(), profile: 0, temperature: 0.7, sessions: VecDeque::from([Session { turns: vec![] }]),
             chat_rx: None, download_rx: None, generation: String::new(), busy: false, notice: String::new(), delete_confirm: false,
-            proof: None, proof_history: VecDeque::new(), budget_gib: 0.0625, moe_dense: false,
+            proof: None, proof_history: VecDeque::new(), budget_gib: 0.0625, moe_dense: false, expert_dir: String::new(),
             workload: String::new(), prefetch_file: String::new(), prefetch: true,
             watch_dir: String::new(), boost_enabled: false, license_file: String::new() }
     }
@@ -151,7 +151,12 @@ impl RendApp {
     }
     fn models(&mut self, ui: &mut egui::Ui) {
         ui.heading("Models"); ui.label("On-demand weights. Nothing multi-GB is bundled.");
-        ui.horizontal(|ui| { ui.label("Folder"); ui.text_edit_singleline(&mut self.model_dir); ui.label("Filter"); ui.text_edit_singleline(&mut self.filter); });
+        ui.horizontal(|ui| { ui.label("Folder"); ui.text_edit_singleline(&mut self.model_dir);
+            if ui.button("Open folder").clicked() {
+                let command = if cfg!(windows) { "explorer" } else { "xdg-open" };
+                match Command::new(command).arg(&self.model_dir).spawn() { Ok(_) => {}, Err(e) => self.notice = e.to_string() }
+            }
+            ui.label("Filter"); ui.text_edit_singleline(&mut self.filter); });
         if ui.add_enabled(self.download_rx.is_none(), egui::Button::new("Get Qwen 0.5B Q3 · publisher GGUF")).clicked() { self.download(); }
         ui.separator();
         if let Ok(entries) = fs::read_dir(&self.model_dir) { for entry in entries.flatten() {
@@ -171,7 +176,17 @@ impl RendApp {
         ui.horizontal(|ui| { if ui.button("Run DRAM proof").clicked() { self.run_proof(false); }
             if ui.button("Run VRAM proof").clicked() { self.run_proof(true); } });
         ui.horizontal(|ui| { ui.radio_value(&mut self.moe_dense, false, "MoE Default"); ui.radio_value(&mut self.moe_dense, true, "MoE Dense"); });
-        ui.small("MoE radios need an expert directory and a live decode benchmark before performance claims. No scenarios are fabricated in this app.");
+        ui.horizontal(|ui| { ui.label("Expert files"); ui.text_edit_singleline(&mut self.expert_dir);
+            if ui.button("Run structural expert proof").clicked() {
+                let budget = (self.budget_gib * 1_073_741_824.0) as u64;
+                let mode = if self.moe_dense { proof::ExpertMode::Dense } else { proof::ExpertMode::Default };
+                match proof::experts(Path::new(&self.expert_dir), budget, mode) {
+                    Ok(result) => { self.notice = format!("Loaded {} files, max hot {}. No live MoE decode.", result.loaded, result.hot_peak); self.proof = Some(result.capacity); },
+                    Err(e) => self.notice = e.to_string(),
+                }
+            }
+        });
+        ui.small("Default holds up to 2 experts; Dense up to 3, subject to the same budget. This is a structural scan, not measured model admissions.");
         if let Some(p) = &self.proof {
             ui.add_space(16.0); ui.label(egui::RichText::new(format!("{} · {}", if p.plane == rend_core::budget::MemoryPlane::Dram { "DRAM" } else { "VRAM" }, p.status.as_str())).size(26.0).color(ACCENT));
             ui.label(egui::RichText::new(p.cm.map(|v| format!("{v:.2}× CM")).unwrap_or("CM unavailable".into())).size(42.0).color(INK));
