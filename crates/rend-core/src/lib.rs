@@ -1,0 +1,12 @@
+pub mod budget;
+pub mod cool_scheduler;
+pub mod genperf;
+pub mod license;
+pub mod proof;
+pub mod residency;
+pub mod silent_boost;
+
+// A real in-process GGUF decoder is a release prerequisite for this feature.
+// Fail closed rather than allowing a lean build to be labeled `-gguf`.
+#[cfg(feature = "gguf")]
+compile_error!("gguf feature is not implemented: do not label or ship this build as GGUF-enabled");

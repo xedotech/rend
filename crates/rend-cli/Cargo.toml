@@ -1,0 +1,13 @@
+[package]
+name = "rend-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "rend"
+path = "src/main.rs"
+
+[dependencies]
+rend-core = { path = "../rend-core" }

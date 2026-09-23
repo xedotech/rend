@@ -1,0 +1,3 @@
+# Design-partner WTP experiment
+
+Proposed 14-day local pilot, with candidate prices $29–49/month or $199–499 one-time. These are hypotheses from the product brief, not observed willingness to pay. Recruit 8–16 GB PC users who can provide one current failing local task and a repeatable file/model. Predeclare pass criteria: Proof runs, matched useful task fits under the ceiling, tolerable latency and an independent Boost IO median >1.0× if Boost is part of the offer. Refund if the agreed Proof fails or Boost benchmark does not improve the agreed IO workload. Do not sell until license signature and package QA exist. Record why users decline and what hardware alternative they would otherwise buy.

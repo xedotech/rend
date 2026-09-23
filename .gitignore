@@ -1,0 +1,9 @@
+/target/
+/dist/
+/models/
+*.gguf
+*.gguf.part
+rend.license
+rend-proof.json
+__pycache__/
+*.pyc

@@ -1,0 +1,3 @@
+# Seven-minute buyer demo — only after gates clear
+
+0:00 State machine, RAM and model versions; explain capacity under a hard ceiling. 1:00 Show per-plane Proof with raw JSON and peak RSS. 2:00 Run matched naive/Rend decode under the same budget, quant and prompt; show first token, tokens/s and quality. 4:00 Run independent Silent Boost OFF/ON on the buyer's file, with alternating trials and a visible miss if ≤1.0×. 6:00 Optionally launch one IO-heavy workflow through GenPerf. Finish with caveats, source hashes and a reproducible command pack. **Current preview cannot perform this demo honestly.**

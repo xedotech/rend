@@ -1,0 +1,8 @@
+[workspace]
+members = ["crates/rend-core", "crates/rend-cli", "crates/rend-app"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"

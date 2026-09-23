@@ -1,0 +1,173 @@
+use rend_core::budget::MemoryPlane;
+use rend_core::{cool_scheduler::CoolScheduler, genperf, license, proof, silent_boost};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+fn main() -> ExitCode {
+    let args = env::args().skip(1).collect::<Vec<_>>();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => { eprintln!("rend: {error}"); ExitCode::FAILURE }
+    }
+}
+fn opt<'a>(args: &'a [String], key: &str) -> Option<&'a str> { args.windows(2).find(|p| p[0] == key).map(|p| p[1].as_str()) }
+fn has(args: &[String], key: &str) -> bool { args.iter().any(|v| v == key) }
+fn parse_budget(args: &[String]) -> Result<u64, String> {
+    let gib: f64 = opt(args, "--budget-gib").unwrap_or("0.0625").parse().map_err(|_| "invalid --budget-gib")?;
+    if !gib.is_finite() || gib <= 0.0 || gib > 256.0 { return Err("budget must be between 0 and 256 GiB".into()); }
+    Ok((gib * 1_073_741_824.0) as u64)
+}
+fn run(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("proof") => proof_cmd(&args[1..]),
+        Some("ai") => ai(&args[1..]),
+        Some("models") => models(&args[1..]),
+        Some("perf-launch") => perf_launch(&args[1..]),
+        Some("silent-boost") => boost(&args[1..]),
+        Some("license") => license_cmd(&args[1..]),
+        Some("product-smoke") => { println!("Run scripts/product-smoke.sh to exercise the test suite and CLI gates."); Ok(()) },
+        Some("help") | Some("--help") | None => { help(); Ok(()) },
+        _ => Err("unknown command; run rend help".into()),
+    }
+}
+fn proof_cmd(args: &[String]) -> Result<(), String> {
+    if args.first().map(String::as_str) != Some("capacity") { return Err("usage: rend proof capacity [--plane dram|vram|both] --input FILE [--budget-gib N] [--json]".into()); }
+    let plane = opt(args, "--plane").unwrap_or("dram");
+    if !["dram", "vram", "both"].contains(&plane) { return Err("plane must be dram, vram, or both".into()); }
+    let budget = parse_budget(args)?;
+    let json = has(args, "--json");
+    let emit = |p: proof::Proof| { if json { println!("{}", p.json()); } else { println!("{}", p.markdown()); } };
+    if plane != "vram" {
+        if let Some(path) = opt(args, "--input") { emit(proof::dram_file(Path::new(path), budget).map_err(|e| e.to_string())?); }
+        else { emit(proof::Proof { plane: MemoryPlane::Dram, status: proof::Status::Unsupported, cm: None, wai: None,
+            peak_resident_bytes: 0, limit_bytes: budget, effective_addressable_bytes: 0,
+            method: "no workload", note: "Provide --input FILE; no synthetic gain is assumed.".into() }); }
+    }
+    if plane != "dram" { emit(proof::vram_skip()); }
+    if let Some(dir) = opt(args, "--experts-dir") {
+        let mode = if opt(args, "--moe") == Some("dense") { proof::ExpertMode::Dense } else { proof::ExpertMode::Default };
+        let p = proof::experts(Path::new(dir), budget, mode).map_err(|e| e.to_string())?;
+        eprintln!("structural expert mode {:?}: loaded {}, max hot {} (no live decode)", p.mode, p.loaded, p.hot_peak);
+        emit(p.capacity);
+    }
+    Ok(())
+}
+
+fn ai(args: &[String]) -> Result<(), String> {
+    if has(args, "--compare") { return Err("A/B naive vs Rend decode is not implemented; no comparison can be claimed".into()); }
+    let model = opt(args, "--model").ok_or("provide --model PATH.gguf")?;
+    let path = Path::new(model);
+    if !path.is_file() || path.extension().and_then(|s| s.to_str()).is_none_or(|s| !s.eq_ignore_ascii_case("gguf")) { return Err("model must be an existing .gguf file".into()); }
+    let profile = match opt(args, "--profile").unwrap_or("laptop-8g") {
+        "laptop-8g" => (512, 32), "double-capacity" => (1024, 64), _ => return Err("unknown profile".into()) };
+    let engine = engine()?;
+    let prompt = opt(args, "--prompt").unwrap_or("Hello");
+    let pace = CoolScheduler::laptop().sample();
+    let batch = profile.1.min(pace.batch);
+    eprintln!("Rend profile: ctx {}, batch {}, pacing {}. Engine is external; no model capacity gain is claimed.", profile.0, batch, pace.reason);
+    let status = Command::new(engine).args(["-m", model, "-p", prompt, "-c", &profile.0.to_string(), "-b", &batch.to_string()])
+        .stdin(Stdio::null()).stdout(Stdio::inherit()).stderr(Stdio::inherit()).status().map_err(|e| format!("engine failed: {e}"))?;
+    if !status.success() { return Err(format!("engine exit: {status}")); }
+    Ok(())
+}
+fn engine() -> Result<PathBuf, String> {
+    if let Ok(path) = env::var("REND_LLAMA_CLI") {
+        if Path::new(&path).is_file() { return Ok(path.into()); }
+        return Err("REND_LLAMA_CLI points to no file".into());
+    }
+    #[cfg(windows)] {
+        let path = env::current_exe().map_err(|e| e.to_string())?.parent().ok_or("no executable parent")?.join("sidecar/llama-cli.exe");
+        if path.is_file() { return Ok(path); }
+    }
+    Err("GGUF backend missing: set REND_LLAMA_CLI to a local llama-cli. The `gguf` in-process feature is not released.".into())
+}
+fn models(args: &[String]) -> Result<(), String> {
+    let cmd = args.first().map(String::as_str);
+    if cmd != Some("scan") && cmd != Some("list") { return Err("usage: rend models scan|list [--dir DIR]".into()); }
+    let dir = opt(args, "--dir").map(PathBuf::from).unwrap_or_else(model_dir);
+    if cmd == Some("scan") { fs::create_dir_all(&dir).map_err(|e| e.to_string())?; }
+    for entry in fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.path().extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("gguf")) { println!("{}", entry.path().display()); }
+    }
+    Ok(())
+}
+fn model_dir() -> PathBuf { env::var_os("REND_MODELS_DIR").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("models")) }
+fn perf_launch(args: &[String]) -> Result<(), String> {
+    let split = args.iter().position(|s| s == "--");
+    let command = split.and_then(|n| args.get(n + 1).map(String::as_str)).or_else(|| opt(args, "--cmd"))
+        .ok_or("use -- PROGRAM [ARGS...] or --cmd PROGRAM (no shell interpolation)")?;
+    let pre = split.map(|n| &args[..n]).unwrap_or(args);
+    if let Some(path) = opt(pre, "--prefetch") { genperf::advise(Path::new(path)).map_err(|e| e.to_string())?; }
+    if let Some(dir) = opt(pre, "--prefetch-dir") { let n = genperf::advise_dir(Path::new(dir), 512).map_err(|e| e.to_string())?; eprintln!("advised {n} files"); }
+    let rest: &[String] = split.map(|n| &args[n + 2..]).unwrap_or(&[]);
+    let status = Command::new(command).args(rest).status().map_err(|e| e.to_string())?;
+    if status.success() { Ok(()) } else { Err(format!("workload exited {status}")) }
+}
+fn state_path() -> PathBuf {
+    env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(env::temp_dir).join(format!("rend-boost-{}.pid", env::var("USER").unwrap_or_else(|_| "local".into())))
+}
+fn boost_active(state: &Path) -> bool {
+    fs::read_to_string(state).ok().and_then(|s| s.trim().parse::<u32>().ok())
+        .is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists())
+}
+fn boost(args: &[String]) -> Result<(), String> {
+    let state = state_path();
+    match args.first().map(String::as_str) {
+        Some("status") => {
+            let active = boost_active(&state);
+            println!("{}", if active { "ON: opt-in daemon PID is present" } else { "OFF: no active daemon observed" }); Ok(())
+        },
+        Some("start") => {
+            if !cfg!(target_os = "linux") { return Err("Silent Boost daemon is currently implemented for Linux only".into()); }
+            if boost_active(&state) { return Err("boost already running".into()); }
+            if state.exists() { fs::remove_file(&state).map_err(|e| e.to_string())?; }
+            let exe = env::current_exe().map_err(|e| e.to_string())?;
+            let mut command = Command::new(exe);
+            command.args(["silent-boost", "_run"]);
+            if let Some(dir) = opt(args, "--watch-dir") { command.args(["--watch-dir", dir]); }
+            command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| e.to_string())?;
+            println!("Silent Boost requested (opt-in). Check `rend silent-boost status`."); Ok(())
+        }
+        Some("stop") => { if state.exists() { fs::remove_file(state).map_err(|e| e.to_string())?; } println!("Silent Boost stop requested."); Ok(()) },
+        Some("_run") => {
+            let watch = opt(args, "--watch-dir").map(|s| vec![PathBuf::from(s)]).unwrap_or_default();
+            silent_boost::run(&watch, &state, false).map_err(|e| e.to_string())
+        }
+        Some("bench") => {
+            let file = opt(args, "--file").ok_or("bench needs --file PATH (photo/IDE multi-file presets need target fixtures)")?;
+            let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/silent-boost-ab.sh");
+            if !script.exists() { return Err("benchmark script was not packaged".into()); }
+            let status = Command::new("sh").arg(script).arg(file).status().map_err(|e| e.to_string())?;
+            if status.success() { Ok(()) } else { Err(format!("bench exited {status}")) }
+        },
+        _ => Err("usage: rend silent-boost start|stop|status|bench [--watch-dir DIR]".into()),
+    }
+}
+fn license_path() -> PathBuf { env::var_os("REND_LICENSE_FILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("rend.license")) }
+fn license_cmd(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("status") => { println!("{}", license::status(&license_path())); Ok(()) },
+        Some("import") => { let file = args.get(1).ok_or("provide license file path")?;
+            license::import_unverified(Path::new(file), &license_path()).map_err(|e| e.to_string())?;
+            println!("Imported. UNVERIFIED: issuer key and signature validation required before paid use."); Ok(()) },
+        _ => Err("usage: rend license status|import PATH".into()),
+    }
+}
+fn help() {
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--stream]\n models scan|list [--dir DIR]\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invalid_comparison_is_rejected_before_engine_launch() {
+        assert!(ai(&["--compare".into()]).unwrap_err().contains("not implemented"));
+    }
+    #[test]
+    fn vram_skip_exits_successfully() {
+        assert!(proof_cmd(&["capacity".into(), "--plane".into(), "vram".into()]).is_ok());
+    }
+}
