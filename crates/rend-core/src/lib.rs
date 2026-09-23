@@ -2,6 +2,8 @@ pub mod budget;
 pub mod cool_scheduler;
 pub mod genperf;
 pub mod license;
+pub mod models;
+pub mod paths;
 pub mod proof;
 pub mod residency;
 pub mod silent_boost;
