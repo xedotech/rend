@@ -123,6 +123,33 @@ fn wide(s: &OsStr) -> Vec<WCHAR> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// Quote one argument for a Windows command line (double-quote + backslash
+/// rules, as consumed by CommandLineToArgvW).
+pub fn quote_arg(arg: &str) -> String {
+    if !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        if c == '\\' {
+            backslashes += 1;
+        } else {
+            if c == '"' {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+            } else {
+                out.push_str(&"\\".repeat(backslashes));
+            }
+            backslashes = 0;
+            out.push(c);
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
+}
+
 pub struct JobRun {
     pub exit_code: u32,
     /// Authoritative peak private bytes charged to the job, from the kernel.

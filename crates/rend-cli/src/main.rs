@@ -11,7 +11,7 @@ use std::process::{Command, ExitCode, Stdio};
 mod tensor_probe;
 #[cfg(feature = "tensor-probe")]
 mod tokenizer_probe;
-#[cfg(all(feature = "tensor-probe", windows))]
+#[cfg(windows)]
 mod winjob;
 
 fn main() -> ExitCode {
@@ -322,6 +322,38 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
         eprintln!("advised {n} files");
     }
     let rest: &[String] = split.map(|n| &args[n + 2..]).unwrap_or(&[]);
+    if let Some(cap) = opt(pre, "--cap-mib") {
+        let cap_mib: f64 = cap.parse().map_err(|_| "invalid --cap-mib")?;
+        if !cap_mib.is_finite() || cap_mib <= 0.0 || cap_mib > 1_048_576.0 {
+            return Err("--cap-mib must be positive, finite and at most 1 TiB".into());
+        }
+        let limit_bytes = (cap_mib * 1024.0 * 1024.0) as u64;
+        #[cfg(windows)]
+        {
+            let mut cmd = winjob::quote_arg(command);
+            for a in rest {
+                cmd.push(' ');
+                cmd.push_str(&winjob::quote_arg(a));
+            }
+            let run = winjob::run_capped(&cmd, limit_bytes)?;
+            eprintln!(
+                "rend perf-launch: kernel peak committed {} bytes under {}-byte Job Object commit cap; elapsed {:.3}s",
+                run.peak_process_memory_used, limit_bytes, run.elapsed_s
+            );
+            if run.exit_code == 0 {
+                return Ok(());
+            }
+            return Err(format!(
+                "workload exited {} under the memory cap",
+                run.exit_code
+            ));
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = limit_bytes;
+            return Err("--cap-mib enforcement is implemented on Windows Job Objects only; cgroup enforcement is a separate gate".into());
+        }
+    }
     let status = Command::new(command)
         .args(rest)
         .status()
@@ -453,7 +485,7 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
 }
 #[cfg(test)]
 mod tests {

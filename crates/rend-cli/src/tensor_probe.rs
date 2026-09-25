@@ -17,32 +17,6 @@ fn option<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
         .map(|pair| pair[1].as_str())
 }
 
-/// Quote one argument for a Windows command line (double-quote + backslash rules).
-fn quote_arg(arg: &str) -> String {
-    if !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
-        return arg.to_string();
-    }
-    let mut out = String::with_capacity(arg.len() + 2);
-    out.push('"');
-    let mut backslashes = 0usize;
-    for c in arg.chars() {
-        if c == '\\' {
-            backslashes += 1;
-        } else {
-            if c == '"' {
-                out.push_str(&"\\".repeat(backslashes * 2 + 1));
-            } else {
-                out.push_str(&"\\".repeat(backslashes));
-            }
-            backslashes = 0;
-            out.push(c);
-        }
-    }
-    out.push_str(&"\\".repeat(backslashes * 2));
-    out.push('"');
-    out
-}
-
 /// Spawn this binary's args inside a Windows Job Object with a hard
 /// commit cap. Experimental physical-enforcement probe; the
 /// kernel-reported peak committed bytes are the evidence, not a product claim.
@@ -70,10 +44,10 @@ fn enforce_probe(args: &[String]) -> Result<(), String> {
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-        let mut cmd = quote_arg(&exe.to_string_lossy());
+        let mut cmd = crate::winjob::quote_arg(&exe.to_string_lossy());
         for a in child_args {
             cmd.push(' ');
-            cmd.push_str(&quote_arg(a));
+            cmd.push_str(&crate::winjob::quote_arg(a));
         }
         let limit_bytes = (limit_mib * 1024.0 * 1024.0) as u64;
         eprintln!("rend enforce: child `{cmd}` under {limit_bytes}-byte Job Object commit cap");
