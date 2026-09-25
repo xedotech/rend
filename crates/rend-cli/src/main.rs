@@ -11,6 +11,8 @@ use std::process::{Command, ExitCode, Stdio};
 mod tensor_probe;
 #[cfg(feature = "tensor-probe")]
 mod tokenizer_probe;
+#[cfg(all(feature = "tensor-probe", windows))]
+mod winjob;
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();

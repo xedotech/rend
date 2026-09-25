@@ -1,0 +1,51 @@
+{
+  "date": "2026-09-25",
+  "milestone": "physical commit-ceiling enforcement via Windows Job Object (probe-only, experimental)",
+  "method": "rend probe enforce --limit-mib N -- <child args>: creates a Job Object with LIMIT_PROCESS_MEMORY=N MiB, spawns the child suspended, assigns it, resumes, waits; peak committed bytes come from QueryInformationJobObject PeakProcessMemoryUsed (kernel authoritative). LIMIT_WORKINGSET was rejected by this Windows build (error 87) and is NOT enforced; resident pages and kernel page cache are uncharged.",
+  "environment": "Windows 11 Pro, Intel Core i5-7300U, ~7.88 GiB RAM, release-profile rend.exe, tensor-probe feature",
+  "model": {
+    "file": "models/qwen2.5-0.5b-instruct-q3_k_m.gguf",
+    "bytes": 432041824,
+    "sha256": "590d2479d401db206fe12a4562294d2de6211e06338a6e34fbad64b32f1469d0"
+  },
+  "runs": [
+    {
+      "cap_mib": 16, "child": "probe generate --token-ids 9707 --max-new-tokens 4 --budget-mib 8",
+      "exit_code": 0, "peak_committed_bytes": 1576960, "elapsed_s": 26.022,
+      "generated_ids": [11, 358, 2776, 4460], "note": "plain (non-int-kernel) diagnostic path"
+    },
+    {
+      "cap_mib": 8, "child": "probe generate --token-ids 9707 --max-new-tokens 4 --budget-mib 8 --reference-activation-rounding",
+      "exit_code": 0, "peak_committed_bytes": 1626112, "elapsed_s": 26.430,
+      "generated_ids": [79608, 50, 11, 358], "note": "int-kernel path; identical to pinned llama.cpp greedy for prompt 'Hello'"
+    },
+    {
+      "cap_mib": 2, "child": "probe generate --token-ids 9707 --max-new-tokens 4 --budget-mib 2 --reference-activation-rounding",
+      "exit_code": 0, "peak_committed_bytes": 1622016, "elapsed_s": 26.532,
+      "generated_ids": [79608, 50, 11, 358], "note": "engine-identical output at a 2 MiB kernel-enforced cap; ~266x model/commit ratio"
+    },
+    {
+      "cap_mib": 2, "child": "probe generate --token-ids 0 --max-new-tokens 2 --budget-mib 2 --reference-activation-rounding",
+      "exit_code": 0, "peak_committed_bytes": 1597440, "elapsed_s": 12.671,
+      "generated_ids": [9535, 198], "note": "engine-identical output for prompt '!' at 2 MiB cap"
+    },
+    {
+      "cap_mib": 16, "child": "probe text --tokenizer ... --prompt Hello --max-new-tokens 4 --budget-mib 8",
+      "exit_code": 3221226505, "peak_committed_bytes": 15368192, "elapsed_s": 0.739,
+      "generated_ids": null, "note": "NEGATIVE: tokenizer load aborts under a 16 MiB cap (memory allocation failed); the HF tokenizer runtime needs >16 MiB commit (~62-65 MB unaccounted in earlier working-set sampling) and is the proven residency bottleneck"
+    },
+    {
+      "cap_mib": 4, "child": "probe generate --token-ids 9707 --max-new-tokens 4 --budget-mib 4",
+      "exit_code": 0, "peak_committed_bytes": 1568768, "elapsed_s": 16.508,
+      "generated_ids": [11, 358, 2776, 4460], "note": "plain diagnostic path under 4 MiB"
+    }
+  ],
+  "honest_limits": [
+    "commit ceiling != resident working-set ceiling; LIMIT_WORKINGSET unsupported on this Windows build",
+    "kernel page cache and file-backed pages are not charged to the process commit",
+    "token-id input only: the full text path aborts under 16 MiB because of the tokenizer runtime",
+    "scalar row-window speed ~5-6 s/token; this is a residency milestone, not a speed claim",
+    "single runs, no repeat statistics yet",
+    "experimental probe feature; not in the release package; not live CM"
+  ]
+}

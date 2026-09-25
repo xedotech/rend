@@ -17,8 +17,80 @@ fn option<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
         .map(|pair| pair[1].as_str())
 }
 
+/// Quote one argument for a Windows command line (double-quote + backslash rules).
+fn quote_arg(arg: &str) -> String {
+    if !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for c in arg.chars() {
+        if c == '\\' {
+            backslashes += 1;
+        } else {
+            if c == '"' {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+            } else {
+                out.push_str(&"\\".repeat(backslashes));
+            }
+            backslashes = 0;
+            out.push(c);
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// Spawn this binary's args inside a Windows Job Object with a hard
+/// commit cap. Experimental physical-enforcement probe; the
+/// kernel-reported peak committed bytes are the evidence, not a product claim.
+fn enforce_probe(args: &[String]) -> Result<(), String> {
+    let limit_mib: f64 = option(args, "--limit-mib")
+        .ok_or("provide --limit-mib N")?
+        .parse()
+        .map_err(|_| "invalid --limit-mib")?;
+    if !limit_mib.is_finite() || limit_mib <= 0.0 || limit_mib > 65_536.0 {
+        return Err("limit must be positive, finite and at most 65536 MiB".into());
+    }
+    let sep = args
+        .iter()
+        .position(|a| a == "--")
+        .ok_or("usage: rend probe enforce --limit-mib N -- <child rend args...>")?;
+    let child_args = &args[sep + 1..];
+    if child_args.is_empty() {
+        return Err("no child command after --".into());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = child_args;
+        return Err("Job Object enforcement is Windows-only in this probe".into());
+    }
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+        let mut cmd = quote_arg(&exe.to_string_lossy());
+        for a in child_args {
+            cmd.push(' ');
+            cmd.push_str(&quote_arg(a));
+        }
+        let limit_bytes = (limit_mib * 1024.0 * 1024.0) as u64;
+        eprintln!("rend enforce: child `{cmd}` under {limit_bytes}-byte Job Object commit cap");
+        let run = crate::winjob::run_capped(&cmd, limit_bytes)?;
+        println!(
+            "Job-enforced run: exit {} ; kernel peak committed {} bytes ; elapsed {:.3}s ; cap {} bytes. Physical ceiling enforced by Windows Job Object (LIMIT_PROCESS_MEMORY commit cap); nonzero exit means the child exceeded the cap or failed.",
+            run.exit_code, run.peak_process_memory_used, run.elapsed_s, limit_bytes
+        );
+        Ok(())
+    }
+}
+
 pub fn command(args: &[String]) -> Result<(), String> {
     let kind = args.first().map(String::as_str);
+    if kind == Some("enforce") {
+        return enforce_probe(&args[1..]);
+    }
     if !matches!(
         kind,
         Some(
@@ -37,7 +109,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         )
     ) {
         return Err(
-            "usage: rend probe tensor|window|row|row-values|logits|layer-trace|sub-trace|first-layer|one-position|sequence|generate|text --model FILE.gguf [--tokenizer FILE.json --prompt TEXT] [--name TENSOR] --budget-mib N [--row N --column N] [--token-id N | --token-ids N,N,...] [--inspect-ids N,N,...] [--max-new-tokens N]".into(),
+            "usage: rend probe enforce --limit-mib N -- <child rend args...> | rend probe tensor|window|row|row-values|logits|layer-trace|sub-trace|first-layer|one-position|sequence|generate|text --model FILE.gguf [--tokenizer FILE.json --prompt TEXT] [--name TENSOR] --budget-mib N [--row N --column N] [--token-id N | --token-ids N,N,...] [--inspect-ids N,N,...] [--max-new-tokens N]".into(),
         );
     }
     let model = option(args, "--model").ok_or("provide --model FILE.gguf")?;
