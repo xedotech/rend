@@ -48,6 +48,8 @@ pub struct Index {
     pub tokenizer_pre: Option<String>,
     pub tokenizer_tokens: Option<TokenArrayInfo>,
     pub tokenizer_merges: Option<TokenArrayInfo>,
+    /// `tokenizer.ggml.token_type` (i32 array): 1 normal, 3 control/special.
+    pub tokenizer_types: Option<TokenArrayInfo>,
     pub tensors: BTreeMap<String, TensorInfo>,
 }
 
@@ -125,6 +127,28 @@ pub fn visit_merges<R: Read + Seek>(
     visit_string_array(source, index.file_bytes, merges, visit)
 }
 
+/// Read the i32 `tokenizer.ggml.token_type` array, if present.
+pub fn read_token_types<R: Read + Seek>(mut source: R, index: &Index) -> Result<Vec<i32>, String> {
+    let types = index
+        .tokenizer_types
+        .as_ref()
+        .ok_or("GGUF tokenizer.ggml.token_type is missing")?;
+    let actual = source.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+    if actual != index.file_bytes {
+        return Err("GGUF file length changed after index validation".into());
+    }
+    source
+        .seek(SeekFrom::Start(types.first_offset))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(types.count as usize);
+    for _ in 0..types.count {
+        let mut b = [0_u8; 4];
+        source.read_exact(&mut b).map_err(|e| e.to_string())?;
+        out.push(i32::from_le_bytes(b));
+    }
+    Ok(out)
+}
+
 fn visit_string_array<R: Read + Seek>(
     mut source: R,
     file_bytes: u64,
@@ -178,6 +202,7 @@ pub fn read_from<R: Read + Seek>(mut source: R) -> Result<Index, String> {
     let mut tokenizer_pre = None;
     let mut tokenizer_tokens = None;
     let mut tokenizer_merges = None;
+    let mut tokenizer_types = None;
     for _ in 0..metadata_count {
         let key = reader.string(65_535)?;
         let value_type = reader.u32()?;
@@ -227,6 +252,25 @@ pub fn read_from<R: Read + Seek>(mut source: R) -> Result<Index, String> {
                     reader.skip_value(8, 1)?;
                 }
                 tokenizer_merges = Some(TokenArrayInfo {
+                    first_offset,
+                    count,
+                });
+            }
+            "tokenizer.ggml.token_type" => {
+                if value_type != 9 || tokenizer_types.is_some() {
+                    return Err("invalid or duplicate tokenizer.ggml.token_type".into());
+                }
+                let element_type = reader.u32()?;
+                let count = reader.u64()?;
+                if element_type != 5 || count > MAX_ARRAY_ELEMENTS {
+                    return Err("unsupported GGUF token_type array".into());
+                }
+                let first_offset = reader.position;
+                let bytes = count
+                    .checked_mul(4)
+                    .ok_or("GGUF token_type size overflow")?;
+                reader.skip(bytes)?;
+                tokenizer_types = Some(TokenArrayInfo {
                     first_offset,
                     count,
                 });
@@ -356,6 +400,7 @@ pub fn read_from<R: Read + Seek>(mut source: R) -> Result<Index, String> {
         tokenizer_pre,
         tokenizer_tokens,
         tokenizer_merges,
+        tokenizer_types,
         tensors,
     })
 }

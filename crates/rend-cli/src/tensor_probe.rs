@@ -781,4 +781,88 @@ mod tests {
                 .contains("cancelled")
         );
     }
+
+    /// Encode parity between the GGUF-embedded BPE tokenizer and the pinned HF
+    /// tokenizer across a corpus of tricky inputs. Skips when the pinned model
+    /// or tokenizer assets are absent (e.g. CI without the curated model).
+    #[test]
+    fn gguf_bpe_matches_hf_on_corpus() {
+        let model = Path::new("../../models/qwen2.5-0.5b-instruct-q3_k_m.gguf");
+        let tok_json = Path::new("../../models/qwen2.5-0.5b-instruct-tokenizer.json");
+        if !model.exists() || !tok_json.exists() {
+            eprintln!("skipping: pinned model/tokenizer not present");
+            return;
+        }
+        let index = rend_core::gguf_index::read_index(model).unwrap();
+        let gguf = rend_core::gguf_bpe::GgufBpe::load(&index, model).unwrap();
+        let hf = tokenizers::Tokenizer::from_file(tok_json).unwrap();
+        let corpus = [
+            "Hello",
+            "!",
+            "1+1=",
+            "The sky is",
+            "The capital of France is",
+            "it's",
+            "IT'LL",
+            "we're",
+            "don't STOP",
+            "a  b",
+            "a   b",
+            "a\nb",
+            "line1\n\nline2",
+            "hello  ",
+            "  padded",
+            "12345",
+            "version 3.14159",
+            "foo_bar-baz",
+            "say \"hi\"",
+            "email@test.com",
+            "https://example.com/x?y=1",
+            "日本語のテキスト",
+            "你好世界",
+            "emoji 🚀 test",
+            "\ttab\tseparated",
+            "mixed CASE Words 99",
+            "The quick brown fox jumps over the lazy dog",
+            "def foo(x):\n    return x * 2",
+            "<|im_start|>user",
+            "special <|endoftext|> inside",
+        ];
+        let mut diffs = Vec::new();
+        for text in corpus {
+            let want: Vec<u32> = hf.encode(text, false).unwrap().get_ids().to_vec();
+            let got = gguf.encode(text).unwrap();
+            if want != got {
+                diffs.push((text, want, got));
+            }
+        }
+        assert!(diffs.is_empty(), "encode divergence: {diffs:?}");
+    }
+
+    /// Decode parity: tokens decoded through GGUF-BPE match the HF decode for
+    /// the parity prompts' outputs.
+    #[test]
+    fn gguf_bpe_decode_matches_hf() {
+        let model = Path::new("../../models/qwen2.5-0.5b-instruct-q3_k_m.gguf");
+        let tok_json = Path::new("../../models/qwen2.5-0.5b-instruct-tokenizer.json");
+        if !model.exists() || !tok_json.exists() {
+            eprintln!("skipping: pinned model/tokenizer not present");
+            return;
+        }
+        let index = rend_core::gguf_index::read_index(model).unwrap();
+        let gguf = rend_core::gguf_bpe::GgufBpe::load(&index, model).unwrap();
+        let hf = tokenizers::Tokenizer::from_file(tok_json).unwrap();
+        let cases: &[&[u32]] = &[
+            &[79608, 50, 11, 358],
+            &[9535, 198],
+            &[17, 3837, 43288, 66394],
+            &[23983, 448, 264, 3281],
+            &[12095, 13, 1084, 374],
+        ];
+        for ids in cases {
+            let want = hf.decode(ids, false).unwrap();
+            let got = gguf.decode(ids).unwrap();
+            assert_eq!(want, got, "decode divergence for {ids:?}");
+        }
+    }
 }

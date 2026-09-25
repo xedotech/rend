@@ -841,6 +841,7 @@ mod tests {
             tokenizer_pre: None,
             tokenizer_tokens: None,
             tokenizer_merges: None,
+            tokenizer_types: None,
             tensors: BTreeMap::new(),
         };
         assert_eq!(QwenConfig::from_index(&index).unwrap().kv_width(), 128);

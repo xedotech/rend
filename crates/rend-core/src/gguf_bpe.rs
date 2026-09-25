@@ -35,6 +35,9 @@ pub struct GgufBpe {
     byte_token: [u32; 256],
     /// merges sorted by (left_id << 32 | right_id); each row (key, rank, merged)
     merges: Vec<(u64, u32, u32)>,
+    /// control/special tokens (GGUF token_type 3): (id, literal string),
+    /// sorted longest-first for prefix matching during encode
+    specials: Vec<(u32, Box<str>)>,
 }
 
 fn build_byte_maps() -> ([char; 256], HashMap<char, u8>) {
@@ -349,11 +352,34 @@ impl GgufBpe {
                 .map_err(|_| "token arena entry overflow")?;
             spans.push((start, len));
         }
+
+        // Special/control tokens: split atomically during encode, like HF's
+        // added_tokens. GGUF marks them token_type 3 (CONTROL).
+        let mut specials: Vec<(u32, Box<str>)> = Vec::new();
+        if let Some(type_info) = index.tokenizer_types.as_ref() {
+            if type_info.count == token_count {
+                let file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
+                for (id, t) in gguf_index::read_token_types(file, index)?
+                    .into_iter()
+                    .enumerate()
+                {
+                    if t == 3 {
+                        let (s, l) = tok_spans[id];
+                        let raw = &tok_arena[s as usize..(s + l) as usize];
+                        let literal = std::str::from_utf8(raw)
+                            .map_err(|_| format!("GGUF token {id} is not valid UTF-8"))?;
+                        specials.push((id as u32, literal.into()));
+                    }
+                }
+                specials.sort_by_key(|(_, s)| std::cmp::Reverse(s.len()));
+            }
+        }
         Ok(Self {
             arena,
             spans,
             byte_token,
             merges: merge_rows,
+            specials,
         })
     }
 
@@ -389,9 +415,43 @@ impl GgufBpe {
         if text.chars().count() > MAX_ENCODE_CHARS {
             return Err("prompt exceeds tokenizer encode limit".into());
         }
+        let mut ids = Vec::new();
+        // Split off special tokens atomically (HF added_tokens semantics).
+        let mut rest = text;
+        while !rest.is_empty() {
+            if let Some(&(id, ref lit)) = self
+                .specials
+                .iter()
+                .find(|(_, lit)| rest.starts_with(lit.as_ref()))
+            {
+                ids.push(id);
+                rest = &rest[lit.len()..];
+                continue;
+            }
+            // longest run with no special-prefix inside
+            let mut end = rest.len();
+            for (b, _) in rest.char_indices().skip(1) {
+                if self
+                    .specials
+                    .iter()
+                    .any(|(_, lit)| rest[b..].starts_with(lit.as_ref()))
+                {
+                    end = b;
+                    break;
+                }
+            }
+            self.encode_piece(rest[..end].to_string().as_str(), &mut ids);
+            rest = &rest[end..];
+        }
+        if ids.is_empty() {
+            return Err("prompt encoded to no tokens".into());
+        }
+        Ok(ids)
+    }
+
+    fn encode_piece(&self, text: &str, ids: &mut Vec<u32>) {
         let chars: Vec<char> = text.chars().collect();
         let offs: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
-        let mut ids = Vec::new();
         for piece in pretokenize(text, &chars, &offs) {
             let mut word: Vec<u32> = piece
                 .as_bytes()
@@ -430,7 +490,6 @@ impl GgufBpe {
             }
             ids.extend(word);
         }
-        Ok(ids)
     }
 
     /// Decode token ids into raw bytes (UTF-8 lossy on conversion to String).
