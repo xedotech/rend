@@ -24,6 +24,8 @@ A second scripted external-engine run measured a 613,978,112-byte child peak and
 
 **2026-09-25 enforced launch surface:** `perf-launch --cap-mib N` now runs an arbitrary program under a Windows Job Object commit cap (same `winjob` FFI as `probe enforce`). Verified: Rend's own structural scan of the 432 MB model completed under a 32 MiB cap (kernel peak commit 1,810,432 bytes) and was correctly refused under a 1 MiB cap (allocation failure, exit 1). This is generic physical enforcement for launched workloads — commit-capped private memory only; resident set, page cache and child processes' shared pages follow normal OS rules.
 
+**2026-09-25 IO window sizing:** tensor row reads moved to a sliding scratch window (`bytes_at`, one refill per window instead of one syscall per row). Window-size sweep on the same enforced `Hello` decode: 4 MiB → 14.6 s / peak 5.78 MB; 1 MiB → 19.0 s / peak 2.65 MB; **256 KiB → 21.3 s / peak 1.85 MB** (chosen — restores the ~2 MiB enforced floor while keeping ~22% of the buffering speedup vs the 26.4 s unbuffered baseline). Remains compute-bound scalar emulation, ~4–5 s/token; not comparable to the engine.
+
 | Metric | Current value | Method | Shareable claim |
 | --- | --- | --- | --- |
 | DRAM CM | 3.000× GREEN on a 3 MiB synthetic fixture / 1 MiB window | Structural file scan; denominator is worker-owned peak window | Arithmetic and bounded IO only; no model-fit claim |

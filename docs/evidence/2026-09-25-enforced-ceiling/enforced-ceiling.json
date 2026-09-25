@@ -132,6 +132,66 @@
    "elapsed_s": 6.432,
    "generated_ids": null,
    "note": "NEGATIVE: 10 MiB fails during GGUF-tokenizer load (transient vocab+merge tables)"
+  },
+  {
+   "cap_mib": 8,
+   "child": "probe generate --token-ids 9707 --max-new-tokens 4 --budget-mib 8 --reference-activation-rounding (4MiB scratch)",
+   "exit_code": 0,
+   "peak_committed_bytes": 5775360,
+   "elapsed_s": 14.618,
+   "generated_ids": [
+    79608,
+    50,
+    11,
+    358
+   ],
+   "note": "engine-identical; 4 MiB sliding IO window"
+  },
+  {
+   "cap_mib": 4,
+   "child": "probe generate --token-ids 9707 --max-new-tokens 4 --budget-mib 4 --reference-activation-rounding (1MiB scratch)",
+   "exit_code": 0,
+   "peak_committed_bytes": 2654208,
+   "elapsed_s": 19.071,
+   "generated_ids": [
+    79608,
+    50,
+    11,
+    358
+   ],
+   "note": "1 MiB window: same speed, half the floor"
+  },
+  {
+   "cap_mib": 2,
+   "child": "probe generate --token-ids 9707 --max-new-tokens 4 --budget-mib 2 --reference-activation-rounding (256KiB scratch)",
+   "exit_code": 0,
+   "peak_committed_bytes": 1851392,
+   "elapsed_s": 21.447,
+   "generated_ids": [
+    79608,
+    50,
+    11,
+    358
+   ],
+   "note": "256 KiB window restores the ~2 MiB floor while keeping buffered-IO speedup"
+  },
+  {
+   "cap_mib": 32,
+   "child": "perf-launch --cap-mib 32 -- rend.exe proof capacity --plane dram --input model --budget-gib 0.5 --json",
+   "exit_code": 0,
+   "peak_committed_bytes": 1810432,
+   "elapsed_s": 0.715,
+   "generated_ids": null,
+   "note": "perf-launch --cap-mib: arbitrary program under Job Object; Rend structural scan passes at 32 MiB"
+  },
+  {
+   "cap_mib": 1,
+   "child": "perf-launch --cap-mib 1 -- rend.exe proof capacity ...",
+   "exit_code": 1,
+   "peak_committed_bytes": 811008,
+   "elapsed_s": 0.024,
+   "generated_ids": null,
+   "note": "NEGATIVE: refused at 1 MiB"
   }
  ],
  "honest_limits": [
@@ -140,7 +200,9 @@
   "token-id input only: the full text path aborts under 16 MiB because of the tokenizer runtime",
   "scalar row-window speed ~5-6 s/token; this is a residency milestone, not a speed claim",
   "single runs, no repeat statistics yet",
-  "experimental probe feature; not in the release package; not live CM"
+  "experimental probe feature; not in the release package; not live CM",
+  "scratch window bytes are leased once per call and the Vec persists between calls (idle pages uncharged between calls)",
+  "owner reservation peaks now include the scratch lease"
  ],
  "gguf_native_tokenizer": {
   "module": "rend-core/src/gguf_bpe.rs",
@@ -177,5 +239,10 @@
    "special tokens decode as literal names",
    "load-time transient ~11MB drives the 12 MiB floor"
   ]
+ },
+ "timing": {
+  "baseline_5forwards_s": 27.44,
+  "buffered_io_5forwards_s": 20.58,
+  "note": "~22-25% faster with sliding-window reads; remains compute-bound scalar emulation ~4-5 s/token; not comparable to the pinned engine"
  }
 }

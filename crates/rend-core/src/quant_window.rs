@@ -37,11 +37,18 @@ impl<'a> LeasedVector<'a> {
 }
 
 /// Keeps a validated directory and one file handle for repeated tensor calls.
+/// Sliding IO window for encoded tensor bytes. Rows are consumed in order,
+/// so one large read serves many rows instead of a syscall per row.
+const SCRATCH_CAP: usize = 256 * 1024;
+
 /// Directory/allocator memory is still outside `BudgetTracker` leases.
 pub struct WindowModel {
     file: File,
     index: Index,
     reference_activation_rounding: bool,
+    scratch: Vec<u8>,
+    scratch_start: u64,
+    scratch_len: usize,
 }
 
 impl WindowModel {
@@ -52,7 +59,34 @@ impl WindowModel {
             file,
             index,
             reference_activation_rounding: false,
+            scratch: Vec::new(),
+            scratch_start: 0,
+            scratch_len: 0,
         })
+    }
+
+    /// Returns the `len` encoded bytes at `offset`, refilling the sliding
+    /// scratch window when the range is not already resident.
+    fn bytes_at(&mut self, offset: u64, len: usize) -> Result<&[u8], String> {
+        if len > SCRATCH_CAP {
+            return Err("tensor row exceeds scratch window".into());
+        }
+        if offset < self.scratch_start
+            || offset + len as u64 > self.scratch_start + self.scratch_len as u64
+        {
+            let want = (self.index.file_bytes - offset).min(SCRATCH_CAP as u64) as usize;
+            self.file
+                .seek(SeekFrom::Start(offset))
+                .map_err(|e| format!("GGUF window seek failed: {e}"))?;
+            self.scratch.resize(want, 0);
+            self.file
+                .read_exact(&mut self.scratch)
+                .map_err(|e| format!("GGUF window read failed: {e}"))?;
+            self.scratch_start = offset;
+            self.scratch_len = want;
+        }
+        let base = (offset - self.scratch_start) as usize;
+        Ok(&self.scratch[base..base + len])
     }
 
     /// Diagnostic: emulate the pinned ggml b11160 quantized kernels —
@@ -86,27 +120,22 @@ impl WindowModel {
             None
         };
         let output_bytes = rows.checked_mul(4).ok_or("output size overflow")?;
-        let _row_lease = budget
-            .try_admit(Material::Weights, row_bytes as u64)
-            .map_err(|e| format!("row admission rejected: {e:?}"))?;
+        let _scratch_lease = budget
+            .try_admit(Material::Weights, SCRATCH_CAP as u64)
+            .map_err(|e| format!("scratch admission rejected: {e:?}"))?;
         let output_lease = budget
             .try_admit(Material::Activations, output_bytes as u64)
             .map_err(|e| format!("output admission rejected: {e:?}"))?;
-        let mut row_buffer = vec![0_u8; row_bytes];
         let mut output = vec![0_f32; rows];
-        self.file
-            .seek(SeekFrom::Start(tensor.offset))
-            .map_err(|e| format!("GGUF tensor seek failed: {e}"))?;
-        for value in &mut output {
+        for (row, value) in output.iter_mut().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled during tensor calculation".into());
             }
-            self.file
-                .read_exact(&mut row_buffer)
-                .map_err(|e| format!("GGUF tensor read failed: {e}"))?;
+            let row_offset = tensor_row_offset(&tensor, row, row_bytes)?;
+            let encoded = self.bytes_at(row_offset, row_bytes)?;
             *value = match &act {
-                Some(act) => dot_row_reference(&row_buffer, tensor.ggml_type, act)?,
-                None => dot_row(&row_buffer, tensor.ggml_type, input)?,
+                Some(act) => dot_row_reference(encoded, tensor.ggml_type, act)?,
+                None => dot_row(encoded, tensor.ggml_type, input)?,
             };
         }
         Ok(LeasedVector {
@@ -132,18 +161,12 @@ impl WindowModel {
         if row >= rows {
             return Err(format!("{name}: row {row} outside {rows} rows"));
         }
-        let _row_lease = budget
-            .try_admit(Material::Weights, row_bytes as u64)
-            .map_err(|e| format!("row admission rejected: {e:?}"))?;
+        let _scratch_lease = budget
+            .try_admit(Material::Weights, SCRATCH_CAP as u64)
+            .map_err(|e| format!("scratch admission rejected: {e:?}"))?;
         let mut output = LeasedVector::zeros(budget, Material::Activations, columns)?;
-        let mut encoded = vec![0_u8; row_bytes];
         let row_offset = tensor_row_offset(&tensor, row, row_bytes)?;
-        self.file
-            .seek(SeekFrom::Start(row_offset))
-            .map_err(|e| format!("GGUF row seek failed: {e}"))?;
-        self.file
-            .read_exact(&mut encoded)
-            .map_err(|e| format!("GGUF row read failed: {e}"))?;
+        let encoded = self.bytes_at(row_offset, row_bytes)?.to_vec();
         decode_row(&encoded, tensor.ggml_type, &mut output.values)?;
         Ok(output)
     }
@@ -161,18 +184,12 @@ impl WindowModel {
         }
         let elements = usize::try_from(tensor.dimensions[0]).map_err(|_| "vector too large")?;
         let mut output = LeasedVector::zeros(budget, Material::Weights, elements)?;
-        self.file
-            .seek(SeekFrom::Start(tensor.offset))
-            .map_err(|e| format!("GGUF vector seek failed: {e}"))?;
-        for value in &mut output.values {
+        for (index, value) in output.values.iter_mut().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled during F32 vector read".into());
             }
-            let mut bytes = [0_u8; 4];
-            self.file
-                .read_exact(&mut bytes)
-                .map_err(|e| format!("GGUF F32 vector read failed: {e}"))?;
-            *value = f32::from_le_bytes(bytes);
+            let bytes = self.bytes_at(tensor.offset + index as u64 * 4, 4)?;
+            *value = f32::from_le_bytes(bytes.try_into().unwrap());
             if !value.is_finite() {
                 return Err("non-finite F32 vector element".into());
             }
@@ -198,20 +215,14 @@ impl WindowModel {
         if row >= rows {
             return Err(format!("{name}: row {row} outside {rows} rows"));
         }
-        let _row_lease = budget
-            .try_admit(Material::Weights, row_bytes as u64)
-            .map_err(|e| format!("row admission rejected: {e:?}"))?;
+        let _scratch_lease = budget
+            .try_admit(Material::Weights, SCRATCH_CAP as u64)
+            .map_err(|e| format!("scratch admission rejected: {e:?}"))?;
         let _output_lease = budget
             .try_admit(Material::Activations, 4)
             .map_err(|e| format!("row output admission rejected: {e:?}"))?;
-        let mut encoded = vec![0_u8; row_bytes];
         let row_offset = tensor_row_offset(&tensor, row, row_bytes)?;
-        self.file
-            .seek(SeekFrom::Start(row_offset))
-            .map_err(|e| format!("GGUF row seek failed: {e}"))?;
-        self.file
-            .read_exact(&mut encoded)
-            .map_err(|e| format!("GGUF row read failed: {e}"))?;
+        let encoded = self.bytes_at(row_offset, row_bytes)?.to_vec();
         if self.reference_activation_rounding && tensor.ggml_type != 0 {
             let act = quantize_activation(input, tensor.ggml_type, budget)?;
             dot_row_reference(&encoded, tensor.ggml_type, &act)
