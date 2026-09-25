@@ -1,11 +1,15 @@
-use rend_core::budget::MemoryPlane;
+use rend_core::budget::{BudgetTracker, MemoryPlane};
 use rend_core::{
-    cool_scheduler::CoolScheduler, genperf, gguf_index, license, models, paths, proof, silent_boost,
+    cool_scheduler::CoolScheduler, genperf, gguf_bpe::GgufBpe, gguf_index, license, models, paths,
+    proof, quant_window, qwen_window, silent_boost,
 };
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
 
 #[cfg(feature = "tensor-probe")]
 mod tensor_probe;
@@ -136,7 +140,6 @@ fn ai(args: &[String]) -> Result<(), String> {
         "double-capacity" => (1024, 64),
         _ => return Err("unknown profile".into()),
     };
-    let engine = engine()?;
     let prompt = opt(args, "--prompt").unwrap_or("Hello");
     let max_tokens: u32 = opt(args, "--max-tokens")
         .unwrap_or("128")
@@ -152,6 +155,16 @@ fn ai(args: &[String]) -> Result<(), String> {
     if !temperature.is_finite() || !(0.0..=1.5).contains(&temperature) {
         return Err("--temp must be between 0 and 1.5".into());
     }
+    match opt(args, "--engine").unwrap_or("external") {
+        "external" => {}
+        "rend" => return ai_rend(path, prompt, max_tokens, temperature, has(args, "--raw")),
+        other => {
+            return Err(format!(
+                "unknown --engine '{other}' (expected external|rend)"
+            ))
+        }
+    }
+    let engine = engine()?;
     let pace = CoolScheduler::laptop().sample();
     let batch = profile.1.min(pace.batch);
     eprintln!("Rend profile: ctx {}, batch {}, pacing {}. Engine is external; no model capacity gain is claimed.", profile.0, batch, pace.reason);
@@ -180,6 +193,81 @@ fn ai(args: &[String]) -> Result<(), String> {
     if !status.success() {
         return Err(format!("engine exit: {status}"));
     }
+    Ok(())
+}
+
+/// Experimental Rend-owned decode path: GGUF-native tokenizer + row-window
+/// quantized decoder, greedy only. No external engine process is spawned.
+/// Slow scalar kernels (seconds/token) — the value is the bounded footprint.
+fn ai_rend(
+    path: &Path,
+    prompt: &str,
+    max_tokens: u32,
+    temperature: f32,
+    raw: bool,
+) -> Result<(), String> {
+    if temperature > 0.0 {
+        eprintln!("note: experimental Rend engine is greedy-only; ignoring --temp");
+    }
+    let text = if raw {
+        prompt.to_string()
+    } else {
+        format!("<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n")
+    };
+    let tracker =
+        BudgetTracker::new(MemoryPlane::Dram, 64 * 1024 * 1024).map_err(|e| format!("{e:?}"))?;
+    let mut model = quant_window::WindowModel::open(path)?;
+    model.set_reference_activation_rounding(true);
+    let tokenizer = GgufBpe::load(model.index(), path)?;
+    let prompt_ids = tokenizer.encode(&text)?;
+    let ids: Vec<usize> = prompt_ids.iter().map(|id| *id as usize).collect();
+    let eos = qwen_window::QwenConfig::from_index(model.index())
+        .ok()
+        .and_then(|c| c.eos_token_id);
+    let cancel = AtomicBool::new(false);
+    let mut pending = Vec::new();
+    let start = Instant::now();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    let result = qwen_window::generate_greedy_with(
+        &mut model,
+        &ids,
+        max_tokens as usize,
+        &tracker,
+        &cancel,
+        |id| {
+            if Some(id) == eos {
+                return Ok(());
+            }
+            let id = u32::try_from(id).map_err(|_| "generated token ID too large")?;
+            if tokenizer.is_padding(id) {
+                return Err(format!("model selected padded token ID {id}"));
+            }
+            if let Some(chunk) = tokenizer.push_token(&mut pending, id)? {
+                out.write_all(chunk.as_bytes())
+                    .and_then(|()| out.flush())
+                    .map_err(|e| format!("stdout: {e}"))?;
+            }
+            Ok(())
+        },
+    )?;
+    if !pending.is_empty() {
+        let tail = String::from_utf8_lossy(&pending);
+        out.write_all(tail.as_bytes())
+            .map_err(|e| format!("stdout: {e}"))?;
+    }
+    out.write_all(b"\n").map_err(|e| format!("stdout: {e}"))?;
+    let seconds = start.elapsed().as_secs_f64();
+    let tokens = result.token_ids.len();
+    eprintln!(
+        "Rend engine (experimental): {} tokens in {:.1}s ({:.2} tok/s), KV {} bytes, owner peak {} bytes. \
+         Scalar row-window decode; enforcement composes via `perf-launch --cap-mib`.",
+        tokens,
+        seconds,
+        tokens as f64 / seconds,
+        result.kv_bytes,
+        tracker.peak()
+    );
     Ok(())
 }
 fn engine() -> Result<PathBuf, String> {
@@ -485,7 +573,7 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
 }
 #[cfg(test)]
 mod tests {
