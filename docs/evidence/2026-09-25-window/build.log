@@ -1,0 +1,6 @@
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+   Compiling rend-app v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-app)
+error: failed to remove file `C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\target\debug\rend-desktop.exe`
+
+Caused by:
+  Access is denied. (os error 5)

@@ -1,0 +1,11 @@
+{
+  "method": "One Windows process PeakWorkingSet64 sample about every 10ms; not a process-tree or physical ceiling",
+  "model": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\models\\qwen2.5-0.5b-instruct-q3_k_m.gguf",
+  "token_id": 151643,
+  "declared_budget_bytes": 1048576,
+  "process_peak_working_set_bytes": 5328896,
+  "samples": 107,
+  "exit_code": 0,
+  "stdout": "Qwen first-layer probe: token id 151643; hidden mean 0.009344, Q norm 239.357559, KV 1024 bytes; reserved peak 47608 bytes / budget 1048576 bytes; elapsed 2.499s; one position-zero layer only, no generated token, live CM, or full-model fit claim",
+  "stderr": ""
+}

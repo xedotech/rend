@@ -1,5 +1,6 @@
 use crate::cool_scheduler::CoolScheduler;
 use crate::genperf;
+#[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -150,12 +151,12 @@ pub fn run(watch: &[PathBuf], state: &Path, once: bool) -> io::Result<()> {
         if scheduler.sample().prefetch {
             for path in discover(32, watch) {
                 // Cap work and ignore files we cannot access as the current user.
-                if fs::metadata(&path).is_ok_and(|m| m.len() <= 256 * 1024 * 1024) {
-                    if genperf::advise(&path).is_ok() {
-                        advised_total += 1;
-                        if watched_file.is_some_and(|file| file == &path) {
-                            watched_file_advised = true;
-                        }
+                if fs::metadata(&path).is_ok_and(|m| m.len() <= 256 * 1024 * 1024)
+                    && genperf::advise(&path).is_ok()
+                {
+                    advised_total += 1;
+                    if watched_file.is_some_and(|file| file == &path) {
+                        watched_file_advised = true;
                     }
                 }
             }
@@ -178,7 +179,7 @@ pub fn run(watch: &[PathBuf], state: &Path, once: bool) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     #[cfg(target_os = "linux")]

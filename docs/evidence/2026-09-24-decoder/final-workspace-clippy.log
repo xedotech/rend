@@ -1,0 +1,10 @@
+    Checking typenum v1.20.1
+    Checking cpufeatures v0.2.17
+    Checking rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+    Checking generic-array v0.14.7
+    Checking crypto-common v0.1.7
+    Checking block-buffer v0.10.4
+    Checking digest v0.10.7
+    Checking sha2 v0.10.9
+    Checking rend-app v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-app)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.76s

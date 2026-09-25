@@ -1,0 +1,14 @@
+{
+  "method": "One Windows process PeakWorkingSet64 sampled about every 10ms; no process-tree or physical ceiling",
+  "model": "models/qwen2.5-0.5b-instruct-q3_k_m.gguf",
+  "prompt_ids": [
+    0
+  ],
+  "max_new_tokens": 2,
+  "owner_budget_bytes": 1048576,
+  "process_peak_working_set_bytes": 5173248,
+  "samples": 406,
+  "exit_code": 0,
+  "stdout": "Qwen greedy token-ID probe: prompt ids [0]; generated ids [9535, 198]; KV 49152 bytes; reserved peak 661432 bytes / budget 1048576 bytes; elapsed 9.458s; no tokenizer, hard process ceiling, live CM or release decode claim",
+  "stderr": ""
+}

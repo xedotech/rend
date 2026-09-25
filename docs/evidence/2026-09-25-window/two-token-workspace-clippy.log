@@ -1,0 +1,20 @@
+    Checking rend-core v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-core)
+error: this function has too many arguments (8/7)
+   --> crates\rend-core\src\qwen_window.rs:306:1
+    |
+306 | / fn forward_layer<'a>(
+307 | |     model: &mut WindowModel,
+308 | |     layer: usize,
+309 | |     mut hidden: LeasedVector<'a>,
+...   |
+314 | |     cancel: &AtomicBool,
+315 | | ) -> Result<FirstLayerResult<'a>, String> {
+    | |_________________________________________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.98.0/index.html#too_many_arguments
+    = note: `-D clippy::too-many-arguments` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::too_many_arguments)]`
+
+error: could not compile `rend-core` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `rend-core` (lib test) due to 1 previous error

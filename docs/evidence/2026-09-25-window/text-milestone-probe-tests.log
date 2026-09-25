@@ -1,0 +1,13 @@
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.45s
+     Running unittests src\main.rs (target\debug\deps\rend-a1bd28e3a1753383.exe)
+
+running 5 tests
+test tensor_probe::tests::cancelled_one_position_does_not_touch_model ... ok
+test tensor_probe::tests::cancelled_probe_does_not_touch_model ... ok
+test tensor_probe::tests::token_id_list_requires_unambiguous_numbers ... ok
+test tests::invalid_comparison_is_rejected_before_engine_launch ... ok
+test tests::vram_skip_exits_successfully ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+

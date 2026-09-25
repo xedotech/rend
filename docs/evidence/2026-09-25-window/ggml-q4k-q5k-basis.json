@@ -1,0 +1,124 @@
+{
+  "method": "Pinned ggml b11160 to_float on one encoded row vs Rend first row dot of ones; no full decode, performance or memory claim",
+  "model": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\models\\qwen2.5-0.5b-instruct-q3_k_m.gguf",
+  "engine_dll": "C:\\Users\\THIS PC\\AppData\\Local\\Rend\\engine\\b11160\\ggml-base.dll",
+  "engine_dll_sha256": "4dd652a6267cae78ad1b2f2afcc9abcd6ae9a89a35f5eef5a139a69a1e21c343",
+  "comparisons": [
+    {
+      "tensor": "blk.1.ffn_down.weight",
+      "ggml_type": 12,
+      "ggml_name": "q4_K",
+      "dimensions": [
+        4864,
+        896
+      ],
+      "row_encoded_bytes": 2736,
+      "reference_first_row_dot_ones": 0.2816391587257385,
+      "rend_first_row_dot_ones": 0.281639,
+      "absolute_difference": 1.5872573855268968E-07,
+      "tolerance": 0.0010281639158725739,
+      "basis_comparisons": [
+        {
+          "column": 0,
+          "reference": 0.0018572211265563965,
+          "rend": 0.001857,
+          "absolute_difference": 2.211265563965576E-07,
+          "tolerance": 1.1857221126556396E-06,
+          "pass": true
+        },
+        {
+          "column": 32,
+          "reference": 0.0038603544235229492,
+          "rend": 0.00386,
+          "absolute_difference": 3.54423522949069E-07,
+          "tolerance": 1.386035442352295E-06,
+          "pass": true
+        },
+        {
+          "column": 64,
+          "reference": 0.014010190963745117,
+          "rend": 0.01401,
+          "absolute_difference": 1.9096374511730352E-07,
+          "tolerance": 2.4010190963745116E-06,
+          "pass": true
+        },
+        {
+          "column": 128,
+          "reference": -0.012147188186645508,
+          "rend": -0.012147,
+          "absolute_difference": 1.8818664550800113E-07,
+          "tolerance": 2.2147188186645507E-06,
+          "pass": true
+        },
+        {
+          "column": 255,
+          "reference": 0.010629713535308838,
+          "rend": 0.01063,
+          "absolute_difference": 2.8646469116266893E-07,
+          "tolerance": 2.062971353530884E-06,
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "rend_output": "row-window sample: blk.1.ffn_down.weight, row 0; dot of ones 0.281639; reserved peak 22196 bytes / budget 1048576 bytes; elapsed 1.492s; one row only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "blk.0.ffn_down.weight",
+      "ggml_type": 13,
+      "ggml_name": "q5_K",
+      "dimensions": [
+        4864,
+        896
+      ],
+      "row_encoded_bytes": 3344,
+      "reference_first_row_dot_ones": -3.4846383333206177,
+      "rend_first_row_dot_ones": -3.484638,
+      "absolute_difference": 3.3332061777358035E-07,
+      "tolerance": 0.0013484638333320618,
+      "basis_comparisons": [
+        {
+          "column": 0,
+          "reference": -0.006188392639160156,
+          "rend": -0.006188,
+          "absolute_difference": 3.926391601563259E-07,
+          "tolerance": 1.6188392639160156E-06,
+          "pass": true
+        },
+        {
+          "column": 32,
+          "reference": 0.008180618286132812,
+          "rend": 0.008181,
+          "absolute_difference": 3.817138671882714E-07,
+          "tolerance": 1.818061828613281E-06,
+          "pass": true
+        },
+        {
+          "column": 64,
+          "reference": 0.004894256591796875,
+          "rend": 0.004894,
+          "absolute_difference": 2.565917968750872E-07,
+          "tolerance": 1.4894256591796876E-06,
+          "pass": true
+        },
+        {
+          "column": 128,
+          "reference": 0.0035953521728515625,
+          "rend": 0.003595,
+          "absolute_difference": 3.521728515623948E-07,
+          "tolerance": 1.3595352172851562E-06,
+          "pass": true
+        },
+        {
+          "column": 255,
+          "reference": 0.021828174591064453,
+          "rend": 0.021828,
+          "absolute_difference": 1.745910644529447E-07,
+          "tolerance": 3.182817459106445E-06,
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "rend_output": "row-window sample: blk.0.ffn_down.weight, row 0; dot of ones -3.484638; reserved peak 22804 bytes / budget 1048576 bytes; elapsed 1.389s; one row only, no live CM or full-model fit claim"
+    }
+  ]
+}

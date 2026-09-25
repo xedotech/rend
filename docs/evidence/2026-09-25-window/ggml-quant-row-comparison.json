@@ -1,0 +1,88 @@
+{
+  "method": "Pinned ggml b11160 to_float on one encoded row vs Rend first row dot of ones; no full decode, performance or memory claim",
+  "model": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\models\\qwen2.5-0.5b-instruct-q3_k_m.gguf",
+  "engine_dll": "C:\\Users\\THIS PC\\AppData\\Local\\Rend\\engine\\b11160\\ggml-base.dll",
+  "engine_dll_sha256": "4dd652a6267cae78ad1b2f2afcc9abcd6ae9a89a35f5eef5a139a69a1e21c343",
+  "comparisons": [
+    {
+      "tensor": "blk.0.attn_q.weight",
+      "ggml_type": 20,
+      "ggml_name": "iq4_nl",
+      "dimensions": [
+        896,
+        896
+      ],
+      "row_encoded_bytes": 504,
+      "reference_first_row_dot_ones": 0.17529785633087158,
+      "rend_first_row_dot_ones": 0.175298,
+      "absolute_difference": 1.4366912842733726E-07,
+      "tolerance": 0.001017529785633087,
+      "pass": true,
+      "rend_output": "row-window probe: blk.0.attn_q.weight; output mean -0.088181, first 0.175298; reserved peak 7672 bytes / budget 1048576 bytes; elapsed 3.005s; one tensor only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "blk.0.attn_output.weight",
+      "ggml_type": 6,
+      "ggml_name": "q5_0",
+      "dimensions": [
+        896,
+        896
+      ],
+      "row_encoded_bytes": 616,
+      "reference_first_row_dot_ones": -0.4060649871826172,
+      "rend_first_row_dot_ones": -0.406065,
+      "absolute_difference": 1.2817382821772583E-08,
+      "tolerance": 0.0010406064987182617,
+      "pass": true,
+      "rend_output": "row-window probe: blk.0.attn_output.weight; output mean 0.017968, first -0.406065; reserved peak 7784 bytes / budget 1048576 bytes; elapsed 2.703s; one tensor only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "blk.0.attn_v.weight",
+      "ggml_type": 7,
+      "ggml_name": "q5_1",
+      "dimensions": [
+        896,
+        128
+      ],
+      "row_encoded_bytes": 672,
+      "reference_first_row_dot_ones": -0.14782142639160156,
+      "rend_first_row_dot_ones": -0.147821,
+      "absolute_difference": 4.2639160155455436E-07,
+      "tolerance": 0.0010147821426391601,
+      "pass": true,
+      "rend_output": "row-window probe: blk.0.attn_v.weight; output mean -0.005133, first -0.147821; reserved peak 4768 bytes / budget 1048576 bytes; elapsed 2.747s; one tensor only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "blk.1.ffn_down.weight",
+      "ggml_type": 12,
+      "ggml_name": "q4_K",
+      "dimensions": [
+        4864,
+        896
+      ],
+      "row_encoded_bytes": 2736,
+      "reference_first_row_dot_ones": 0.2816391587257385,
+      "rend_first_row_dot_ones": 0.281639,
+      "absolute_difference": 1.5872573855268968E-07,
+      "tolerance": 0.0010281639158725739,
+      "pass": true,
+      "rend_output": "row-window probe: blk.1.ffn_down.weight; output mean 0.025391, first 0.281639; reserved peak 25776 bytes / budget 1048576 bytes; elapsed 2.750s; one tensor only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "blk.0.ffn_down.weight",
+      "ggml_type": 13,
+      "ggml_name": "q5_K",
+      "dimensions": [
+        4864,
+        896
+      ],
+      "row_encoded_bytes": 3344,
+      "reference_first_row_dot_ones": -3.4846383333206177,
+      "rend_first_row_dot_ones": -3.484638,
+      "absolute_difference": 3.3332061777358035E-07,
+      "tolerance": 0.0013484638333320618,
+      "pass": true,
+      "rend_output": "row-window probe: blk.0.ffn_down.weight; output mean -0.022769, first -3.484638; reserved peak 26384 bytes / budget 1048576 bytes; elapsed 3.323s; one tensor only, no live CM or full-model fit claim"
+    }
+  ]
+}

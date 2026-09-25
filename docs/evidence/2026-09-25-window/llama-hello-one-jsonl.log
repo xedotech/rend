@@ -1,0 +1,29 @@
+{"type":"log","time":173699,"level":"info","msg":"llama_completion: llama backend init\n"}
+{"type":"log","time":173708,"level":"info","msg":"llama_completion: load the model and apply lora adapter, if any\n"}
+{"type":"fit_memory_breakdown","data":{"unit":"MiB","rows":[{"kind":"host","name":"Host","self":534,"model":228,"context":6,"compute":300},{"kind":"buffer_type","name":"CPU_REPACK","self":177,"model":177,"context":0,"compute":0}]}}
+{"type":"log","time":1229025,"level":"warn","msg":"load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden\n"}
+{"type":"log","time":1717943,"level":"info","msg":"cmn          init: llama threadpool init, n_threads = 2\n"}
+{"type":"log","time":1877605,"level":"info","msg":"\n"}
+{"type":"log","time":1877641,"level":"info","msg":"system_info: n_threads = 2 (n_threads_batch = 2) / 4 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | \n"}
+{"type":"log","time":1877641,"level":"info","msg":"\n"}
+{"type":"log","time":1877674,"level":"info","msg":"llama_completion: prompt: 'Hello'\n"}
+{"type":"log","time":1877675,"level":"info","msg":"llama_completion: number of tokens in prompt = 1\n"}
+{"type":"log","time":1877679,"level":"info","msg":"  9707 -> 'Hello'\n"}
+{"type":"log","time":1877680,"level":"info","msg":"\n"}
+{"type":"log","time":1877685,"level":"info","msg":"sampler seed: 1011291844\n"}
+{"type":"log","time":1877705,"level":"info","msg":"sampler params: \n\trepeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000\n\tdry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64\n\ttop_k = 1, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000\n\tmirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900\n"}
+{"type":"log","time":1877718,"level":"info","msg":"sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> dist \n"}
+{"type":"log","time":1877719,"level":"info","msg":"generate: n_ctx = 512, n_batch = 2048, n_predict = 1, n_keep = 0\n"}
+{"type":"log","time":1877719,"level":"info","msg":"\n"}
+{"type":"log","time":1877730,"level":"none","msg":"Hello"}
+{"type":"log","time":1910196,"level":"none","msg":" SMART"}
+{"type":"log","time":1910218,"level":"none","msg":"\n\n"}
+{"type":"log","time":1910226,"level":"info","msg":"common_perf_print:    sampling time =       0.92 ms\n"}
+{"type":"log","time":1910228,"level":"info","msg":"common_perf_print:    samplers time =       0.19 ms /     2 tokens\n"}
+{"type":"log","time":1910231,"level":"info","msg":"common_perf_print:        load time =     966.66 ms\n"}
+{"type":"log","time":1910234,"level":"info","msg":"common_perf_print: prompt eval time =       0.00 ms /     1 tokens (    0.00 ms per token,      inf tokens per second)\n"}
+{"type":"log","time":1910237,"level":"info","msg":"common_perf_print:        eval time =      31.52 ms /     1 runs   (   31.52 ms per token,    31.72 tokens per second)\n"}
+{"type":"log","time":1910239,"level":"info","msg":"common_perf_print:       total time =      32.63 ms /     2 tokens\n"}
+{"type":"log","time":1910242,"level":"info","msg":"common_perf_print: unaccounted time =       0.19 ms /   0.6 %      (total - sampling - prompt eval - eval) / (total)\n"}
+{"type":"log","time":1910243,"level":"info","msg":"common_perf_print:    graphs reused =          0\n"}
+{"type":"fit_memory_breakdown","data":{"unit":"MiB","rows":[{"kind":"host","name":"Host","self":712,"model":406,"context":6,"compute":300},{"kind":"buffer_type","name":"CPU_REPACK","self":177,"model":177,"context":0,"compute":0}]}}

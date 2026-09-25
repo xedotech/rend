@@ -1,0 +1,10 @@
+   Compiling rend-app v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.45s
+     Running unittests src\main.rs (target\debug\deps\rend_desktop-441aff4bd5543954.exe)
+
+running 1 test
+test model_download::tests::publisher_model_download_and_hash has been running for over 60 seconds
+test model_download::tests::publisher_model_download_and_hash ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 325.93s
+

@@ -1,17 +1,22 @@
+#[cfg(windows)]
+mod engine_download;
+mod model_download;
+
 use eframe::egui;
 use rend_core::{genperf, license, models, paths, proof};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 const INK: egui::Color32 = egui::Color32::from_rgb(228, 235, 242);
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(153, 225, 202);
-const QWEN_Q3: &str = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q3_k_m.gguf";
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -73,7 +78,15 @@ struct RendApp {
     temperature: f32,
     sessions: VecDeque<Session>,
     chat_rx: Option<Receiver<String>>,
+    chat_child: Option<Arc<Mutex<Child>>>,
+    chat_stop: Option<Arc<AtomicBool>>,
     download_rx: Option<Receiver<Result<PathBuf, String>>>,
+    download_cancel: Option<Arc<AtomicBool>>,
+    download_dir: Option<PathBuf>,
+    #[cfg(windows)]
+    engine_rx: Option<Receiver<Result<PathBuf, String>>>,
+    #[cfg(windows)]
+    engine_cancel: Option<Arc<AtomicBool>>,
     generation: String,
     busy: bool,
     notice: String,
@@ -104,7 +117,15 @@ impl Default for RendApp {
             temperature: 0.7,
             sessions: VecDeque::from([Session { turns: vec![] }]),
             chat_rx: None,
+            chat_child: None,
+            chat_stop: None,
             download_rx: None,
+            download_cancel: None,
+            download_dir: None,
+            #[cfg(windows)]
+            engine_rx: None,
+            #[cfg(windows)]
+            engine_cancel: None,
             generation: String::new(),
             busy: false,
             notice: String::new(),
@@ -125,19 +146,29 @@ impl Default for RendApp {
 }
 impl RendApp {
     fn poll(&mut self) {
+        let mut chat_finished = false;
         if let Some(rx) = &self.chat_rx {
             while let Ok(part) = rx.try_recv() {
                 if part == "\0END" {
                     self.busy = false;
+                    chat_finished = true;
+                    let response = std::mem::take(&mut self.generation);
+                    let response = response.trim_end();
+                    let response = response.strip_suffix("[end of text]").unwrap_or(response);
                     if let Some(session) = self.sessions.back_mut() {
                         session
                             .turns
-                            .push(("Rend engine".into(), std::mem::take(&mut self.generation)));
+                            .push(("Rend engine".into(), response.trim_end().to_owned()));
                     }
                 } else {
                     self.generation.push_str(&part);
                 }
             }
+        }
+        if chat_finished {
+            self.chat_rx = None;
+            self.chat_child = None;
+            self.chat_stop = None;
         }
         if let Some(rx) = &self.download_rx {
             if let Ok(result) = rx.try_recv() {
@@ -150,6 +181,21 @@ impl RendApp {
                     Err(error) => self.notice = error,
                 }
                 self.download_rx = None;
+                self.download_cancel = None;
+                self.download_dir = None;
+            }
+        }
+        #[cfg(windows)]
+        if let Some(rx) = &self.engine_rx {
+            if let Ok(result) = rx.try_recv() {
+                self.notice = match result {
+                    Ok(path) => {
+                        format!("Local engine ready at {}. Return to Chat.", path.display())
+                    }
+                    Err(error) => error,
+                };
+                self.engine_rx = None;
+                self.engine_cancel = None;
             }
         }
     }
@@ -168,10 +214,25 @@ impl RendApp {
             .or_else(|| {
                 #[cfg(windows)]
                 {
-                    std::env::current_exe()
-                        .ok()?
-                        .parent()
-                        .map(|p| p.join("sidecar/llama-cli.exe"))
+                    let installed = engine_download::installed_exe();
+                    engine_download::is_installed().then_some(installed)
+                }
+                #[cfg(not(windows))]
+                {
+                    None
+                }
+            })
+            .or_else(|| {
+                #[cfg(windows)]
+                {
+                    std::env::current_exe().ok()?.parent().and_then(|p| {
+                        [
+                            p.join("sidecar/llama-completion.exe"),
+                            p.join("sidecar/llama-cli.exe"),
+                        ]
+                        .into_iter()
+                        .find(|candidate| candidate.is_file())
+                    })
                 }
                 #[cfg(not(windows))]
                 {
@@ -180,7 +241,7 @@ impl RendApp {
             });
         let Some(engine) = engine.filter(|p| p.is_file()) else {
             self.notice =
-                "Install llama-cli and set REND_LLAMA_CLI (or install the Windows sidecar).".into();
+                "Install the local engine in Settings or set REND_LLAMA_CLI to a compatible engine.".into();
             return;
         };
         let input = self.prompt.trim().to_owned();
@@ -211,88 +272,125 @@ impl RendApp {
         let batch = if self.profile == 0 { "32" } else { "64" };
         let temp = self.temperature.to_string();
         let (tx, rx) = mpsc::channel();
+        let mut child = match Command::new(engine)
+            .args([
+                "-m",
+                &model,
+                "-p",
+                &prompt,
+                "-c",
+                ctx,
+                "-b",
+                batch,
+                "--temp",
+                &temp,
+                "-n",
+                "128",
+                "--single-turn",
+                "--no-display-prompt",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(error) => {
+                self.busy = false;
+                self.notice = format!("Engine launch failed: {error}");
+                return;
+            }
+        };
+        let Some(mut output) = child.stdout.take() else {
+            let _ = child.kill();
+            self.busy = false;
+            self.notice = "Engine produced no output stream.".into();
+            return;
+        };
+        let child = Arc::new(Mutex::new(child));
+        let stop = Arc::new(AtomicBool::new(false));
         self.chat_rx = Some(rx);
+        self.chat_child = Some(child.clone());
+        self.chat_stop = Some(stop.clone());
         thread::spawn(move || {
-            let result = Command::new(engine)
-                .args([
-                    "-m", &model, "-p", &prompt, "-c", ctx, "-b", batch, "--temp", &temp,
-                ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
-            match result {
-                Ok(mut child) => {
-                    if let Some(mut output) = child.stdout.take() {
-                        let mut chunk = [0_u8; 256];
-                        loop {
-                            match output.read(&mut chunk) {
-                                Ok(0) => break,
-                                Ok(n) => {
-                                    if tx
-                                        .send(String::from_utf8_lossy(&chunk[..n]).to_string())
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                Err(error) => {
-                                    let _ = tx.send(format!("\nEngine read error: {error}"));
-                                    break;
-                                }
-                            }
+            let mut chunk = [0_u8; 256];
+            loop {
+                match output.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx
+                            .send(String::from_utf8_lossy(&chunk[..n]).to_string())
+                            .is_err()
+                        {
+                            break;
                         }
                     }
-                    match child.wait() {
-                        Ok(status) if !status.success() => {
-                            let _ =
-                                tx.send(format!("\nEngine exited {status}; generation failed."));
-                        }
-                        Err(error) => {
-                            let _ = tx.send(format!("\nEngine error: {error}"));
-                        }
-                        _ => {}
+                    Err(error) => {
+                        let _ = tx.send(format!("\nEngine read error: {error}"));
+                        break;
                     }
                 }
-                Err(error) => {
-                    let _ = tx.send(format!("Engine launch failed: {error}"));
+            }
+            let status = child
+                .lock()
+                .map_err(|e| e.to_string())
+                .and_then(|mut process| process.wait().map_err(|e| e.to_string()));
+            if stop.load(Ordering::Relaxed) {
+                let _ = tx.send("\nAnswer stopped.".into());
+            } else {
+                match status {
+                    Ok(status) if !status.success() => {
+                        let _ = tx.send(format!("\nEngine exited {status}; generation failed."));
+                    }
+                    Err(error) => {
+                        let _ = tx.send(format!("\nEngine error: {error}"));
+                    }
+                    _ => {}
                 }
             }
             let _ = tx.send("\0END".into());
         });
     }
+    fn stop_chat(&mut self) {
+        if !self.busy {
+            return;
+        }
+        if let Some(stop) = &self.chat_stop {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some(child) = &self.chat_child {
+            if let Ok(mut process) = child.lock() {
+                let _ = process.kill();
+            }
+        }
+        self.notice = "Stopping the local answer…".into();
+    }
     fn download(&mut self) {
         let dir = PathBuf::from(&self.model_dir);
-        let target = dir.join("qwen2.5-0.5b-instruct-q3_k_m.gguf");
-        self.notice = "Downloading Qwen 0.5B Q3 from its publisher; model is not bundled.".into();
+        self.notice =
+            "Downloading Qwen 0.5B Q3; Rend will verify the publisher's file hash.".into();
         let (tx, rx) = mpsc::channel();
         self.download_rx = Some(rx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.download_cancel = Some(cancel.clone());
+        self.download_dir = Some(dir.clone());
         thread::spawn(move || {
-            let result = (|| {
-                fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let partial = target.with_extension("gguf.part");
-                let status = Command::new("curl")
-                    .args([
-                        "--location",
-                        "--fail",
-                        "--silent",
-                        "--show-error",
-                        "--output",
-                    ])
-                    .arg(&partial)
-                    .arg(QWEN_Q3)
-                    .status()
-                    .map_err(|e| e.to_string())?;
-                if !status.success() {
-                    let _ = fs::remove_file(&partial);
-                    return Err(format!("download failed: {status}"));
-                }
-                if let Err(error) = models::check_gguf_header(&partial) {
-                    let _ = fs::remove_file(&partial);
-                    return Err(format!("download has an invalid GGUF header: {error}"));
-                }
-                fs::rename(partial, &target).map_err(|e| e.to_string())?;
-                Ok(target)
-            })();
+            let result = model_download::download(&dir, &cancel);
+            let _ = tx.send(result);
+        });
+    }
+    #[cfg(windows)]
+    fn install_engine(&mut self) {
+        if self.engine_rx.is_some() {
+            return;
+        }
+        self.notice = "Getting the pinned local CPU engine; verifying it before setup.".into();
+        let (tx, rx) = mpsc::channel();
+        self.engine_rx = Some(rx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.engine_cancel = Some(cancel.clone());
+        thread::spawn(move || {
+            let result = engine_download::download(&cancel);
             let _ = tx.send(result);
         });
     }
@@ -376,7 +474,10 @@ impl RendApp {
             });
         ui.horizontal(|ui| {
             ui.add_sized(
-                [ui.available_width() - 90.0, 32.0],
+                [
+                    ui.available_width() - if self.busy { 170.0 } else { 90.0 },
+                    32.0,
+                ],
                 egui::TextEdit::singleline(&mut self.prompt).hint_text("Ask the local model…"),
             );
             if ui
@@ -384,6 +485,9 @@ impl RendApp {
                 .clicked()
             {
                 self.start_chat();
+            }
+            if self.busy && ui.button("Stop").clicked() {
+                self.stop_chat();
             }
         });
     }
@@ -416,6 +520,28 @@ impl RendApp {
             .clicked()
         {
             self.download();
+        }
+        ui.small(format!(
+            "Publisher: {} · {:.0} MB · revision {} · SHA-256 verified before use",
+            model_download::SOURCE,
+            model_download::SIZE as f64 / 1_000_000.0,
+            &model_download::REVISION[..12]
+        ));
+        if let Some(directory) = &self.download_dir {
+            let downloaded = fs::metadata(model_download::partial_path(directory))
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            ui.label(format!(
+                "Downloaded {:.1} / {:.1} MB; verifying when complete.",
+                downloaded as f64 / 1_000_000.0,
+                model_download::SIZE as f64 / 1_000_000.0
+            ));
+            if ui.button("Cancel download").clicked() {
+                if let Some(cancel) = &self.download_cancel {
+                    cancel.store(true, Ordering::Relaxed);
+                    self.notice = "Cancelling download and cleaning up the partial file…".into();
+                }
+            }
         }
         ui.separator();
         if let Ok(entries) = fs::read_dir(&self.model_dir) {
@@ -592,9 +718,50 @@ impl RendApp {
         ui.heading("Settings");
         ui.label("Step 2 · Set up the local model engine, then return to Chat. The engine runs the model on your PC.");
         ui.add(egui::Slider::new(&mut self.temperature, 0.0..=1.5).text("Temperature"));
-        ui.label(
-            "Engine: set REND_LLAMA_CLI to a local llama-cli; Windows can place it in sidecar/.",
-        );
+        #[cfg(windows)]
+        {
+            let ready = engine_download::is_installed();
+            ui.label(if ready {
+                "Local CPU engine installed for preview chat. It does not provide Rend memory acceleration."
+            } else {
+                "Get the local CPU engine to try chat on this PC. This downloads about 19 MB once."
+            });
+            if ui
+                .add_enabled(
+                    self.engine_rx.is_none(),
+                    egui::Button::new(if ready {
+                        "Check local engine"
+                    } else {
+                        "Get local engine"
+                    }),
+                )
+                .clicked()
+            {
+                self.install_engine();
+            }
+            ui.small(format!(
+                "Publisher: ggml-org/llama.cpp · release {} · archive SHA-256 {}",
+                engine_download::RELEASE,
+                engine_download::SHA256
+            ));
+            if self.engine_rx.is_some() {
+                let bytes = fs::metadata(engine_download::partial_path())
+                    .map(|metadata| metadata.len())
+                    .unwrap_or(0);
+                ui.label(format!(
+                    "Downloaded {:.1} / {:.1} MB; verifying and installing when complete.",
+                    bytes as f64 / 1_000_000.0,
+                    engine_download::SIZE as f64 / 1_000_000.0
+                ));
+                if ui.button("Cancel engine setup").clicked() {
+                    if let Some(cancel) = &self.engine_cancel {
+                        cancel.store(true, Ordering::Relaxed);
+                        self.notice = "Cancelling engine setup…".into();
+                    }
+                }
+            }
+        }
+        ui.label("Advanced: set REND_LLAMA_CLI to a compatible local engine. Windows can also use sidecar/.");
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.boost_enabled, "Silent OS Boost (default OFF)");
             if ui.button("Apply").clicked() {
@@ -657,6 +824,10 @@ impl RendApp {
     }
 }
 impl eframe::App for RendApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.stop_chat();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll();
         ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -704,7 +875,7 @@ impl eframe::App for RendApp {
                         }
                         2 => {
                             ui.heading("Connect the local engine");
-                            ui.label("The engine runs the model on your computer. This preview requires a compatible llama-cli; Settings explains how to provide it.");
+                            ui.label("The engine runs the model on your computer. Open Settings to get the pinned local CPU engine on Windows, or provide a compatible engine yourself.");
                             if ui.button("Open Settings").clicked() {
                                 self.mode = Mode::Settings;
                             }
@@ -739,5 +910,121 @@ impl eframe::App for RendApp {
                     });
                 });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_model_does_not_start_a_worker() {
+        let mut app = RendApp::default();
+        app.start_chat();
+        assert!(!app.busy);
+        assert!(app.chat_rx.is_none());
+        assert!(app.notice.contains("Select a downloaded"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires REND_TEST_MODEL and the pinned installed Windows engine"]
+    fn local_engine_streams_a_real_model_answer() {
+        let mut app = RendApp {
+            model: std::env::var("REND_TEST_MODEL").unwrap(),
+            prompt: "Say exactly READY.".into(),
+            temperature: 0.0,
+            ..Default::default()
+        };
+        app.start_chat();
+        assert!(app.busy, "{}", app.notice);
+        for _ in 0..200 {
+            app.poll();
+            if !app.busy {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!app.busy, "engine did not finish in 10 seconds");
+        let answer = &app.sessions.back().unwrap().turns.last().unwrap().1;
+        assert!(answer.contains("Ready"), "unexpected answer: {answer}");
+        assert!(!answer.contains("[end of text]"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    #[ignore = "requires REND_TEST_MODEL and the pinned installed Windows engine"]
+    fn local_engine_stops_and_cleans_up() {
+        let mut app = RendApp {
+            model: std::env::var("REND_TEST_MODEL").unwrap(),
+            prompt: "List a hundred facts in detail.".into(),
+            ..Default::default()
+        };
+        app.start_chat();
+        assert!(app.busy, "{}", app.notice);
+        app.stop_chat();
+        for _ in 0..200 {
+            app.poll();
+            if !app.busy {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!app.busy, "stopped engine did not exit in 10 seconds");
+        assert!(app
+            .sessions
+            .back()
+            .unwrap()
+            .turns
+            .last()
+            .unwrap()
+            .1
+            .contains("stopped"));
+    }
+
+    #[test]
+    fn unavailable_graphics_proof_is_not_green() {
+        let mut app = RendApp::default();
+        app.run_proof(true);
+        let result = app.proof.as_ref().unwrap();
+        assert_eq!(result.status, proof::Status::Unsupported);
+        assert_eq!(result.cm, None);
+        assert!(app.proof_history.is_empty());
+    }
+
+    #[test]
+    fn five_views_render_empty_and_unsupported_states_without_starting_work() {
+        let ctx = egui::Context::default();
+        let mut app = RendApp {
+            model_dir: std::env::temp_dir()
+                .join(format!("rend-absent-models-{}", std::process::id()))
+                .display()
+                .to_string(),
+            ..Default::default()
+        };
+        for mode in Mode::all() {
+            app.mode = mode;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| match mode {
+                Mode::Chat => app.chat(ui),
+                Mode::Models => app.models(ui),
+                Mode::Proof => app.proof(ui),
+                Mode::GenPerf => app.genperf(ui),
+                Mode::Settings => app.settings(ui),
+            });
+            // This headless test has no GPU renderer to consume texture uploads.
+            output.textures_delta.clear();
+            assert!(!output.shapes.is_empty());
+            assert!(!app.busy);
+            assert!(app.download_rx.is_none());
+            assert!(!app.boost_enabled);
+        }
+        app.run_proof(true);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.proof(ui));
+        output.textures_delta.clear();
+        assert!(!output.shapes.is_empty());
+        assert_eq!(
+            app.proof.as_ref().unwrap().status,
+            proof::Status::Unsupported
+        );
     }
 }

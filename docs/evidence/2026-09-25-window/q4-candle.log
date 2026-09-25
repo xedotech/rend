@@ -1,0 +1,1 @@
+tensor probe: blk.0.attn_q.weight; value -0.082974; reserved peak 910336 bytes / budget 67108864 bytes; elapsed 4.087s; no live CM or full-model fit claim

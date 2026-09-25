@@ -1,0 +1,47 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.28s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.75s
+     Running unittests src\main.rs (target\debug\deps\rend_desktop-441aff4bd5543954.exe)
+
+running 6 tests
+test model_download::tests::publisher_model_download_and_hash ... ignored, downloads a 432 MB publisher model over HTTPS
+test model_download::tests::cancellation_before_network_leaves_no_model ... ok
+test tests::missing_model_does_not_start_a_worker ... ok
+test tests::unavailable_graphics_proof_is_not_green ... ok
+test model_download::tests::checksum_rejects_wrong_bytes_and_size ... ok
+test tests::five_views_render_empty_and_unsupported_states_without_starting_work ... ok
+
+test result: ok. 5 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running unittests src\main.rs (target\debug\deps\rend-c9fb087196e9f630.exe)
+
+running 2 tests
+test tests::invalid_comparison_is_rejected_before_engine_launch ... ok
+test tests::vram_skip_exits_successfully ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\rend_core-49405169946a24cb.exe)
+
+running 10 tests
+test budget::tests::independent_planes_and_zero_denominator ... ok
+test budget::tests::rejects_over_limit_and_releases_on_drop ... ok
+test cool_scheduler::tests::thermal_pressure_stops_prefetch ... ok
+test proof::tests::absent_gpu_never_turns_green ... ok
+test proof::tests::wai_needs_actual_work_and_time ... ok
+test residency::tests::different_materials_make_different_decisions ... ok
+test models::tests::rejects_extension_only_and_truncated_gguf ... ok
+test budget::tests::concurrent_admission_never_exceeds_ceiling ... ok
+test residency::tests::real_file_window_stays_under_budget ... ok
+test residency::tests::experts_evict_and_kv_spills_without_unbounded_get ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests rend_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+{"plane":"dram","status":"GREEN","cm":3.0000,"wai":null,"peak_resident_bytes":1048576,"limit_bytes":1048576,"effective_addressable_bytes":3145728,"method":"file-window structural scan","note":"Scanned 3145728 bytes; checksum 0. Peak is Rend-owned window only. No process RSS, page cache, decode throughput, or general compute scale measured."}
+{"plane":"vram","status":"UNSUPPORTED","cm":null,"wai":null,"peak_resident_bytes":0,"limit_bytes":0,"effective_addressable_bytes":0,"method":"no live GPU residency backend","note":"VRAM proof skipped. Device discovery alone would not establish capacity."}
+source smoke PASS: workspace build/tests and structural CLI gates; no model/GPU/GUI/package validation

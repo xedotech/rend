@@ -1,0 +1,17 @@
+{
+  "method": "Single Windows run; OS-reported process peak working set sampled during execution; not an enforced DRAM limit or SCF result",
+  "model": "Qwen2.5-0.5B-Instruct Q3_K_M",
+  "model_sha256": "590d2479d401db206fe12a4562294d2de6211e06338a6e34fbad64b32f1469d0",
+  "engine": "llama.cpp b11160 Windows CPU",
+  "prompt": "Explain RAM in one sentence.",
+  "max_tokens": 48,
+  "temperature": 0,
+  "context_tokens": 512,
+  "exit_code": 0,
+  "elapsed_seconds": 6.309,
+  "samples": 181,
+  "child_seen": true,
+  "parent_peak_working_set_bytes": 4784128,
+  "child_peak_working_set_bytes": 613883904,
+  "output": "RAM (Random Access Memory) is a temporary storage device that allows a computer to temporarily store data and instructions for quick access during program execution. [end of text]"
+}

@@ -1,0 +1,118 @@
+[
+  {
+    "path": ".gitattributes",
+    "sha256": "5D373F0C934E635E029F851820C8B92A71F2368CAB6287971582B050E3FE6BE8"
+  },
+  {
+    "path": "Cargo.lock",
+    "sha256": "2441E7718BD1C0B94E1A88BBC37AFEFEFA6E13D981D8F8BDA8119B446A4EF7A8"
+  },
+  {
+    "path": "Cargo.toml",
+    "sha256": "90ECA822E979781FC06D30CE1EB4663910DA589D65E0FABB95C21E0FF06AE672"
+  },
+  {
+    "path": "crates/rend-app/Cargo.toml",
+    "sha256": "94005C16A6922D0E291F9E42E2987164E39A19D7C3E26D3F4F52ACAF45B0210D"
+  },
+  {
+    "path": "crates/rend-app/src/main.rs",
+    "sha256": "F3ADCAFA4419CB143C94B56FE28D9897E596969F0580DBAA981E99989F100E9F"
+  },
+  {
+    "path": "crates/rend-cli/Cargo.toml",
+    "sha256": "831F3AF4063D7608946ED8955C58B6C1ABC29F80F759469569130888E446DFFC"
+  },
+  {
+    "path": "crates/rend-cli/src/main.rs",
+    "sha256": "DD00E7FB0881B2B036EE9AD50449E0752715A88D2022F800D54FCFAE74C9E5A4"
+  },
+  {
+    "path": "crates/rend-core/Cargo.toml",
+    "sha256": "1A66A88071448129984B3E01BD00E9609EE080C7499F5C844DE0931763D73622"
+  },
+  {
+    "path": "crates/rend-core/src/budget.rs",
+    "sha256": "5E1B26B63307D836BA7F7E51391155002A94E63F3D5DFEC448DA9B467794F3B4"
+  },
+  {
+    "path": "crates/rend-core/src/cool_scheduler.rs",
+    "sha256": "9A2FA72D432F926F0893D70B072B93571DDC788C0F3F9765A314083CC718795B"
+  },
+  {
+    "path": "crates/rend-core/src/genperf.rs",
+    "sha256": "1843CD61A5C8A84CD93AF435C017B1BBB2E84BA52D86BE2FF3213E291CFBA2B4"
+  },
+  {
+    "path": "crates/rend-core/src/lib.rs",
+    "sha256": "D8DE7F8148C97AECF6BEBA8A01AB44E0426739203FE98067BE55A7980E695B27"
+  },
+  {
+    "path": "crates/rend-core/src/license.rs",
+    "sha256": "4F12CE83A4F8E689D3DB7BB5025177C6752B977C6826D83C89E9BEB66F9824A5"
+  },
+  {
+    "path": "crates/rend-core/src/models.rs",
+    "sha256": "B77081A639C8DAA071F9F3A12954D7FAC988B5587E341B87311E04F87343EAB5"
+  },
+  {
+    "path": "crates/rend-core/src/paths.rs",
+    "sha256": "E8132E5326CEE50DC8801C740A8D1F821C8F68FF9FBEB918A0B22F7C56CF1C86"
+  },
+  {
+    "path": "crates/rend-core/src/proof.rs",
+    "sha256": "681E77C98919C626F2A1852A2D77D12909A1C85F71F5AF2BA24F2A959B8C6234"
+  },
+  {
+    "path": "crates/rend-core/src/residency.rs",
+    "sha256": "693977B1AC512BF1AA043C301C2B4008931F526BFFCC627D3F5F08C2DC884FCB"
+  },
+  {
+    "path": "crates/rend-core/src/silent_boost.rs",
+    "sha256": "80DCA67BA02F14B323CA8838008A199833D889D5A51037E7A04EABF00F37AD00"
+  },
+  {
+    "path": "scripts/build-linux-appimage.sh",
+    "sha256": "7D85AB09025710AED0E32714277FC8F2DC702494E37412865FF120D96FAA49A8"
+  },
+  {
+    "path": "scripts/build-linux-deb.sh",
+    "sha256": "D7957BFE7FA1CFAADCA6019E2839CA67D11DCCF2B9F1913FD0C780D5C5968BC3"
+  },
+  {
+    "path": "scripts/core-smoke.py",
+    "sha256": "88A5D674C3BC3EF55EF430494B7EA1E9C7778A8F8F17D4E7573FA1083542499D"
+  },
+  {
+    "path": "scripts/ffmpeg-control-ab.sh",
+    "sha256": "DE908F88D76A1E86AC59975DF1609CF74201CC6306AF1D4B76DB67A531EE68C0"
+  },
+  {
+    "path": "scripts/genperf-ab.sh",
+    "sha256": "5F15EC42328C90F58DB168AC3D755B1775411DC3F60B54856DD77A3EF06C8701"
+  },
+  {
+    "path": "scripts/independent_reader_ab.py",
+    "sha256": "F2EE8E0DC3A1237C6949DB345970F1C05DF9CB1E6BEB3CF3FD80D19BA3503426"
+  },
+  {
+    "path": "scripts/pack-windows.ps1",
+    "sha256": "C66B716935780F20F24AF18FB752CFAFCC895641DC2B66497F05118BF2851A74"
+  },
+  {
+    "path": "scripts/pack-windows.sh",
+    "sha256": "39B4D43435EFFD4CE2C361D9C38FC95AD00C281A5065B8FE356BD6F1112ACE18"
+  },
+  {
+    "path": "scripts/product-smoke.ps1",
+    "sha256": "52DFC5836AB46E01B2418109D633344EE75A381BEF9E9A73F4FF5A5191F98316"
+  },
+  {
+    "path": "scripts/product-smoke.sh",
+    "sha256": "6E40E425CBDCD5B544ACBD31161B5F7686F9282C562A04EE679B9C72634307E2"
+  },
+  {
+    "path": "scripts/silent-boost-ab.sh",
+    "sha256": "D276C1AE4113196F4CDFB2370EBF27BD33FF2612A28A62DE909452E451CC18C0"
+  }
+]

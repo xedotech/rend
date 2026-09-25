@@ -1,0 +1,12 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.00s
+     Running unittests src\main.rs (target\debug\deps\rend-4cd80d457a463eab.exe)
+
+running 5 tests
+test tensor_probe::tests::cancelled_one_position_does_not_touch_model ... ok
+test tensor_probe::tests::cancelled_probe_does_not_touch_model ... ok
+test tensor_probe::tests::token_id_list_requires_unambiguous_numbers ... ok
+test tests::invalid_comparison_is_rejected_before_engine_launch ... ok
+test tests::vram_skip_exits_successfully ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+

@@ -1,10 +1,13 @@
 pub mod budget;
 pub mod cool_scheduler;
 pub mod genperf;
+pub mod gguf_index;
 pub mod license;
 pub mod models;
 pub mod paths;
 pub mod proof;
+pub mod quant_window;
+pub mod qwen_window;
 pub mod residency;
 pub mod silent_boost;
 

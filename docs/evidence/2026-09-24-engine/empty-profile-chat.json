@@ -1,0 +1,5 @@
+{
+  "data_dir": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\target\\empty-data-b2af0e32059649919cd6ab1853eef4d8",
+  "exit_code": 1,
+  "output": "rend: GGUF backend missing: set REND_LLAMA_CLI to a local llama-cli. The `gguf` in-process feature is not released.\r\n"
+}

@@ -1,0 +1,17 @@
+{
+  "archive": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\dist\\Rend-windows-release-preview.zip",
+  "archive_sha256": "6EEF40BA553994D0B2C5CFE1DCEF8122C90483DC01E401B080348DD3F1F8A91D",
+  "extracted": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\target\\package-validation-740060e0-1388-4dc8-809f-c6f69207e053",
+  "verified_manifest_files": 5,
+  "files": [
+    "LICENSE",
+    "rend-cli.exe",
+    "Rend.exe",
+    "SHA256.json",
+    "START_HERE.txt",
+    "sidecar/README.txt"
+  ],
+  "vram_exit": 0,
+  "vram_status": "UNSUPPORTED",
+  "vram_cm": null
+}

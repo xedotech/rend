@@ -1,0 +1,56 @@
+   Compiling rend-core v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-core)
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+   Compiling rend-app v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-app)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.07s
+     Running unittests src\main.rs (target\debug\deps\rend_desktop-eb573c7c40d83e05.exe)
+
+running 11 tests
+test engine_download::tests::downloads_official_engine_and_launches ... ignored, downloads and installs the pinned official Windows engine under the user's Rend data directory
+test engine_download::tests::installs_verified_official_engine ... ignored, requires REND_TEST_ENGINE_ARCHIVE with the pinned official Windows release ZIP
+test model_download::tests::publisher_model_download_and_hash ... ignored, downloads a 432 MB publisher model over HTTPS
+test engine_download::tests::cancellation_before_network_leaves_no_install ... ok
+test tests::local_engine_stops_and_cleans_up ... ignored, requires REND_TEST_MODEL and the pinned installed Windows engine
+test tests::local_engine_streams_a_real_model_answer ... ignored, requires REND_TEST_MODEL and the pinned installed Windows engine
+test model_download::tests::cancellation_before_network_leaves_no_model ... ok
+test model_download::tests::checksum_rejects_wrong_bytes_and_size ... ok
+test tests::unavailable_graphics_proof_is_not_green ... ok
+test tests::missing_model_does_not_start_a_worker ... ok
+test tests::five_views_render_empty_and_unsupported_states_without_starting_work ... ok
+
+test result: ok. 6 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+     Running unittests src\main.rs (target\debug\deps\rend-c9fb087196e9f630.exe)
+
+running 2 tests
+test tests::invalid_comparison_is_rejected_before_engine_launch ... ok
+test tests::vram_skip_exits_successfully ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\lib.rs (target\debug\deps\rend_core-49405169946a24cb.exe)
+
+running 15 tests
+test budget::tests::independent_planes_and_zero_denominator ... ok
+test budget::tests::rejects_over_limit_and_releases_on_drop ... ok
+test cool_scheduler::tests::thermal_pressure_stops_prefetch ... ok
+test gguf_index::tests::locates_iq4_nl_without_loading_weight_bytes ... ok
+test gguf_index::tests::rejects_out_of_bounds_and_bad_blocks ... ok
+test gguf_index::tests::rejects_overlapping_duplicate_and_truncated_directories ... ok
+test proof::tests::absent_gpu_never_turns_green ... ok
+test proof::tests::wai_needs_actual_work_and_time ... ok
+test quant_window::tests::half_converts_finite_subnormal_and_infinity ... ok
+test quant_window::tests::q4_and_iq4_use_different_codebooks_and_nibble_positions ... ok
+test budget::tests::concurrent_admission_never_exceeds_ceiling ... ok
+test residency::tests::different_materials_make_different_decisions ... ok
+test residency::tests::real_file_window_stays_under_budget ... ok
+test models::tests::rejects_extension_only_and_truncated_gguf ... ok
+test residency::tests::experts_evict_and_kv_spills_without_unbounded_get ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+   Doc-tests rend_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

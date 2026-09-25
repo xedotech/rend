@@ -1,0 +1,1 @@
+row-window probe: blk.0.attn_q.weight; output mean -0.088181; reserved peak 7672 bytes / budget 1048576 bytes; elapsed 2.892s; one tensor only, no live CM or full-model fit claim

@@ -226,17 +226,14 @@ impl<'a> KvStore<'a> {
                 "KV key already exists",
             ));
         }
-        match self.budget.try_admit(Material::Kv, data.len() as u64) {
-            Ok(lease) => {
-                let mut bytes = Vec::new();
-                if bytes.try_reserve_exact(data.len()).is_ok() {
-                    bytes.extend_from_slice(data);
-                    self.hot.insert(key, (bytes, lease));
-                    return Ok(true);
-                }
-                drop(lease);
+        if let Ok(lease) = self.budget.try_admit(Material::Kv, data.len() as u64) {
+            let mut bytes = Vec::new();
+            if bytes.try_reserve_exact(data.len()).is_ok() {
+                bytes.extend_from_slice(data);
+                self.hot.insert(key, (bytes, lease));
+                return Ok(true);
             }
-            Err(_) => {}
+            drop(lease);
         }
         let mut file = File::create_new(self.spill_dir.join(format!("kv-{key}.bin")))?;
         file.write_all(data)?;

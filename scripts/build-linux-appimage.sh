@@ -12,7 +12,8 @@ cargo build --release -p rend-cli -p rend-app
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 mkdir -p "$stage/Rend.AppDir/usr/bin" dist
-cp target/release/Rend target/release/rend "$stage/Rend.AppDir/usr/bin/"
+cp target/release/rend-desktop "$stage/Rend.AppDir/usr/bin/Rend"
+cp target/release/rend "$stage/Rend.AppDir/usr/bin/rend"
 cp assets/rend.png "$stage/Rend.AppDir/rend.png"
 cat > "$stage/Rend.AppDir/AppRun" <<'EOF'
 #!/bin/sh

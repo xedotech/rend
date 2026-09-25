@@ -1,0 +1,3 @@
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.90s
+     Running `target\debug\rend.exe probe tensor --model models/qwen2.5-0.5b-instruct-q4_0.gguf --name blk.0.attn_q.weight --budget-mib 64`
+tensor probe: blk.0.attn_q.weight; value -0.082974; reserved peak 910336 bytes / budget 67108864 bytes; elapsed 3.132s; no live CM or full-model fit claim

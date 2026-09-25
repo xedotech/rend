@@ -1,0 +1,5 @@
+   Compiling rend-core v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-core)
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+    Finished `release` profile [optimized] target(s) in 15.58s
+     Running `target\release\rend.exe probe generate --model models/qwen2.5-0.5b-instruct-q3_k_m.gguf --token-ids 0 --max-new-tokens 2 --budget-mib 1`
+Qwen greedy token-ID probe: prompt ids [0]; generated ids [9535, 198]; KV 49152 bytes; reserved peak 661432 bytes / budget 1048576 bytes; elapsed 7.767s; no tokenizer, hard process ceiling, live CM or release decode claim

@@ -1,0 +1,11 @@
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.44s
+     Running unittests src\main.rs (target\debug\deps\rend-4cd80d457a463eab.exe)
+
+running 3 tests
+test tensor_probe::tests::cancelled_probe_does_not_touch_model ... ok
+test tests::invalid_comparison_is_rejected_before_engine_launch ... ok
+test tests::vram_skip_exits_successfully ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+

@@ -1,0 +1,15 @@
+Diff in \\?\C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli\src\tensor_probe.rs:325:
+     #[test]
+     fn cancelled_one_position_does_not_touch_model() {
+         let cancelled = AtomicBool::new(true);
+-        assert!(one_position_probe(Path::new("missing.gguf"), 0, 1, &cancelled)
+-            .unwrap_err()
+-            .contains("cancelled"));
++        assert!(
++            one_position_probe(Path::new("missing.gguf"), 0, 1, &cancelled)
++                .unwrap_err()
++                .contains("cancelled")
++        );
+     }
+ }
+ 

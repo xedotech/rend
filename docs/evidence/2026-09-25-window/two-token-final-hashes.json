@@ -1,0 +1,32 @@
+[
+  {
+    "path": "crates/rend-core/src/qwen_window.rs",
+    "bytes": 23569,
+    "sha256": "E8EFAACA2C615500E5BA2466D3E72AE09738A4C161220A2B30AB2FA2B333807A"
+  },
+  {
+    "path": "crates/rend-core/src/quant_window.rs",
+    "bytes": 19874,
+    "sha256": "BB7395A23B5E0F7A174C0361C76014462E7A84C7A9DDCAB5A184CF2A6884F797"
+  },
+  {
+    "path": "crates/rend-core/src/gguf_index.rs",
+    "bytes": 19028,
+    "sha256": "7E4F523CC6E17C2EEAF92240833CAA949B2FB79C1CFB9593592DC804F86E327D"
+  },
+  {
+    "path": "crates/rend-cli/src/tensor_probe.rs",
+    "bytes": 15834,
+    "sha256": "373D671CF91D94799DB0DDB8F774D5CC1F6D45357BA74FAA7F8AF91422F6222A"
+  },
+  {
+    "path": "models/qwen2.5-0.5b-instruct-q3_k_m.gguf",
+    "bytes": 432041824,
+    "sha256": "590D2479D401DB206FE12A4562294D2DE6211E06338A6E34FBAD64B32F1469D0"
+  },
+  {
+    "path": "dist/Rend-windows-release-preview.zip",
+    "bytes": 3625001,
+    "sha256": "36F90A4229531799D7FF5DBFCBD7A844DFCC8DAEF855D9E65C0B199B1EC821D3"
+  }
+]

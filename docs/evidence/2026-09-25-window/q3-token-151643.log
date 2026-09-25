@@ -1,0 +1,5 @@
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.89s
+     Running `target\debug\rend.exe models inspect --model models/qwen2.5-0.5b-instruct-q3_k_m.gguf --token-id 151643`
+GGUF v3 directory: architecture qwen2, 291 tensors, 26 metadata entries, alignment 32, data offset 5947744, file 432041824 bytes; index bounds only, no decode or model-fit claim
+token 151643: "<|endoftext|>"

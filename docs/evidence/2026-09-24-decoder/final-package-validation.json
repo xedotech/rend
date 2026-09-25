@@ -1,0 +1,23 @@
+{
+  "archive_sha256": "F98345E8372A4D370FDF9D041332F730D347D56BBF9B2AFECAF23C313D8EC845",
+  "extracted_files": [
+    "LICENSE",
+    "rend-cli.exe",
+    "Rend.exe",
+    "SHA256.json",
+    "START_HERE.txt",
+    "sidecar/README.txt"
+  ],
+  "verified_manifest_entries": 5,
+  "packaged_vram_proof": {
+    "plane": "vram",
+    "status": "UNSUPPORTED",
+    "cm": null,
+    "wai": null,
+    "peak_resident_bytes": 0,
+    "limit_bytes": 0,
+    "effective_addressable_bytes": 0,
+    "method": "no live GPU residency backend",
+    "note": "VRAM proof skipped. Device discovery alone would not establish capacity."
+  }
+}

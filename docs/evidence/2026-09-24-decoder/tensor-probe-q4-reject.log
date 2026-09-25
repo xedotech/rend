@@ -1,0 +1,5 @@
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 10.59s
+     Running `target\debug\rend.exe probe tensor --model models/qwen2.5-0.5b-instruct-q4_0.gguf --name blk.0.attn_q.weight --budget-mib 0.5`
+rend: weight admission rejected: Exceeded { requested: 903168, available: 524288 }
+error: process didn't exit successfully: `target\debug\rend.exe probe tensor --model models/qwen2.5-0.5b-instruct-q4_0.gguf --name blk.0.attn_q.weight --budget-mib 0.5` (exit code: 1)

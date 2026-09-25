@@ -1,0 +1,1 @@
+rend: GGUF backend missing: set REND_LLAMA_CLI to a local llama-cli. The `gguf` in-process feature is not released.

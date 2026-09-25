@@ -1,0 +1,15 @@
+{
+  "method": "One Windows run; OS-reported process PeakWorkingSet64 sampled about every 20 ms; not an enforced physical DRAM ceiling or live CM",
+  "cli": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\target\\debug\\rend.exe",
+  "model_sha256": "590D2479D401DB206FE12A4562294D2DE6211E06338A6E34FBAD64B32F1469D0",
+  "tokenizer_sha256": "C0382117EA329CDF097041132F6D735924B697924D6F6FC3945713E96CE87539",
+  "prompt": "!",
+  "max_new_tokens": 2,
+  "owner_budget_mib": 64,
+  "exit_code": 0,
+  "elapsed_seconds": 37.743,
+  "samples": 1044,
+  "peak_working_set_bytes": 72130560,
+  "output": "spec\n",
+  "stderr": "Rend raw-text probe: prompt IDs [0], generated IDs [9535, 198], 5 decoded bytes, KV 49152 bytes, owner reservation peak 7693077 / 67108864 bytes, elapsed 37.602s; tokenizer file-size floor only, no hard process ceiling, live CM or release chat claim"
+}

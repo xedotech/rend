@@ -1,0 +1,54 @@
+{
+  "base_commit": "bc1a1dfd2b1e334c9a49bbd25088a204f60fb88a",
+  "working_tree": "uncommitted milestone; all listed files hashed after validation",
+  "files": [
+    {
+      "path": "Cargo.lock",
+      "sha256": "ac414baf2088dd0fca47efc7a0693a9c316910433dbe4f0191f2c2dca69ee953"
+    },
+    {
+      "path": "crates/rend-cli/Cargo.toml",
+      "sha256": "dff22d654f64ee6a047f5912f22e778589ae9b44bf724bcdbf69507f42f34093"
+    },
+    {
+      "path": "crates/rend-cli/src/main.rs",
+      "sha256": "1684ec459a0740f575fc96264acb122498d69cd6cf7d1302c5ea05a188e4006d"
+    },
+    {
+      "path": "crates/rend-cli/src/tensor_probe.rs",
+      "sha256": "529146881b6fcf396fbc8faf41d98e3c8f9d565a9082bb3b9bc162a29d1755e2"
+    },
+    {
+      "path": "crates/rend-cli/src/tokenizer_probe.rs",
+      "sha256": "5362c672d1f79bff15b857fef0c6fc0de955a54fa6f2ec48969f4925075c4ff0"
+    },
+    {
+      "path": "crates/rend-core/src/gguf_index.rs",
+      "sha256": "c272dc2754d403561c8e9f4fc711665888d93ef67ed853203205d124cb747bb4"
+    },
+    {
+      "path": "crates/rend-core/src/quant_window.rs",
+      "sha256": "bb7395a23b5e0f7a174c0361c76014462e7a84c7a9ddcab5a184cf2a6884f797"
+    },
+    {
+      "path": "crates/rend-core/src/qwen_window.rs",
+      "sha256": "95629036a8806675ccb49ef709432f896e0f20beaef5044e8a0b956930f70fe3"
+    },
+    {
+      "path": "scripts/fetch-probe-tokenizer.ps1",
+      "sha256": "bbd6d400936d8d4b8559864cf2429a78bb2a1cb95e3657550410979eb4bd019f"
+    },
+    {
+      "path": "scripts/measure-text-probe.ps1",
+      "sha256": "5cb2c84f723a2219259649cf20de66b88622af52aa3a92421bd4f8926ed07dc1"
+    },
+    {
+      "path": "scripts/verify-quant-row.ps1",
+      "sha256": "ad9c8754dee176347b148e856d143fd2c6b3a414ade37385a3b1d7417d33f2df"
+    },
+    {
+      "path": "scripts/verify-windows-preview.ps1",
+      "sha256": "1d6bfd5be1e785092dd1e6e96617b8960c2c94399f00ddf5fc140bd3dff55638"
+    }
+  ]
+}

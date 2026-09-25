@@ -1,0 +1,1 @@
+rend: GGUF backend missing: open Rend.exe → Settings → Get local engine, or set REND_LLAMA_CLI to a compatible local engine. The `gguf` in-process feature is not released.

@@ -1,0 +1,21 @@
+{
+  "measurement": "Windows process working set, single debug probe, 10ms polling; not enforced DRAM ceiling",
+  "high_budget": {
+    "budget_mib": "64",
+    "exit_code": 0,
+    "samples": 298,
+    "max_sampled_working_set_bytes": 28405760,
+    "max_os_reported_peak_working_set_bytes": 29507584,
+    "stdout": "tensor probe: blk.0.attn_q.weight; value -0.082974; reserved peak 910336 bytes / budget 67108864 bytes; elapsed 5.364s; no live CM or full-model fit claim",
+    "stderr": ""
+  },
+  "rejected_budget": {
+    "budget_mib": "0.5",
+    "exit_code": 1,
+    "samples": 286,
+    "max_sampled_working_set_bytes": 26619904,
+    "max_os_reported_peak_working_set_bytes": 29499392,
+    "stdout": "",
+    "stderr": "rend: weight admission rejected: Exceeded { requested: 903168, available: 524288 }"
+  }
+}

@@ -94,13 +94,13 @@ Prior art: PagedAttention, FlexGen, ZeRO-Infinity and FluxMoE overlap materially
 | 1 | Workspace, concurrency-safe hard `BudgetTracker`, CM unit tests | Core/CLI tests pass |
 | 2 | Material policies and CoolScheduler; integrate decisions with real workloads | Structural weights/expert/KV foundation; integration absent |
 | 3 | DRAM Proof, real MoE scenarios, CLI, distinguish structural/live | Structural Proof only; live scenarios absent |
-| 4 | Linux GGUF integrated decode and Windows sidecar, real streaming and isolated A/B | Preview external engine; `gguf` feature fails closed |
-| 5 | Polished five-mode egui app and persistent first-run flow | Source exists; GUI never compiled/launched here |
+| 4 | Linux GGUF integrated decode and Windows sidecar, real streaming and isolated A/B | [Pinned Windows engine](WINDOWS_ENGINE_VERIFICATION.md) ran preview chat; [Candle's Q3 parser miss](TENSOR_PROBE_VERIFICATION.md) remains. An optional [Rend-owned raw-text path](TEXT_PROBE_VERIFICATION.md) now pins the official tokenizer, compares the full real vocabulary and streams decoded output through windowed weights/KV. It matches raw `!` but diverges for `Hello`; measured process working set exceeds its owner setting. No hard worker ceiling, decoder parity, useful-work matched A/B or released SCF path; `gguf` feature fails closed |
+| 5 | Polished five-mode egui app and persistent first-run flow | Windows compiled; visible guide/Settings/Models/Proof inspected and headless chat/Stop tests pass; persistent journey, keyboard and novice QA absent |
 | 6 | GenPerf launch wiring, representative A/B and negative control | Linux hints and VM negative result; target workload gains absent |
 | 7 | Silent Boost daemon, independent A/B, settings OFF by default | Linux preview and verified no reliable VM gain; Windows missing |
 | 8 | Dual Proof VRAM SKIP; device allocation/offload and live soak later | Correct UNSUPPORTED stub only |
-| 9 | Linux GGUF AppImage/deb and Windows zip with artifact guards | Scripts only; no verified packages |
-| 10 | Product smoke, all docs, honest competitor scorecard, payer/demo materials | Partial checks and docs; complete product smoke blocked |
+| 9 | Linux GGUF AppImage/deb and Windows zip with artifact guards | Windows debug and release-profile preview zips built/extracted/hash-checked; release GUI and packaged chat ran on build PC, on-demand engine passed isolated data-profile setup; clean-host installs and Linux packages absent |
+| 10 | Product smoke, all docs, honest competitor scorecard, payer/demo materials | Full Windows workspace/source smoke and external-engine preview chat pass; SCF-controlled model workflow and buyer proof remain blocked |
 | 11 | Live GPU soak when actual GPU exists | No GPU evidence |
 | 12 | Rack/local multi-job admission after workstation parity | Not implemented |
 

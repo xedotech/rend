@@ -1,0 +1,11 @@
+{
+  "method": "One Windows run, OS-reported PeakWorkingSet64 sampled about every 10ms; not enforced DRAM or process-tree peak",
+  "model": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\models\\qwen2.5-0.5b-instruct-q3_k_m.gguf",
+  "tensor": "blk.0.attn_q.weight",
+  "declared_budget_bytes": 1048576,
+  "process_peak_working_set_bytes": 4726784,
+  "samples": 161,
+  "exit_code": 0,
+  "stdout": "row-window probe: blk.0.attn_q.weight; output mean -0.088181; reserved peak 7672 bytes / budget 1048576 bytes; elapsed 2.848s; one tensor only, no live CM or full-model fit claim",
+  "stderr": ""
+}

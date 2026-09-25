@@ -1,11 +1,16 @@
 use rend_core::budget::MemoryPlane;
 use rend_core::{
-    cool_scheduler::CoolScheduler, genperf, license, models, paths, proof, silent_boost,
+    cool_scheduler::CoolScheduler, genperf, gguf_index, license, models, paths, proof, silent_boost,
 };
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+
+#[cfg(feature = "tensor-probe")]
+mod tensor_probe;
+#[cfg(feature = "tensor-probe")]
+mod tokenizer_probe;
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -45,6 +50,8 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("Run scripts/product-smoke.sh to exercise the test suite and CLI gates.");
             Ok(())
         }
+        #[cfg(feature = "tensor-probe")]
+        Some("probe") => tensor_probe::command(&args[1..]),
         Some("help") | Some("--help") | None => {
             help();
             Ok(())
@@ -129,6 +136,20 @@ fn ai(args: &[String]) -> Result<(), String> {
     };
     let engine = engine()?;
     let prompt = opt(args, "--prompt").unwrap_or("Hello");
+    let max_tokens: u32 = opt(args, "--max-tokens")
+        .unwrap_or("128")
+        .parse()
+        .map_err(|_| "invalid --max-tokens")?;
+    if !(1..=512).contains(&max_tokens) {
+        return Err("--max-tokens must be between 1 and 512".into());
+    }
+    let temperature: f32 = opt(args, "--temp")
+        .unwrap_or("0.7")
+        .parse()
+        .map_err(|_| "invalid --temp")?;
+    if !temperature.is_finite() || !(0.0..=1.5).contains(&temperature) {
+        return Err("--temp must be between 0 and 1.5".into());
+    }
     let pace = CoolScheduler::laptop().sample();
     let batch = profile.1.min(pace.batch);
     eprintln!("Rend profile: ctx {}, batch {}, pacing {}. Engine is external; no model capacity gain is claimed.", profile.0, batch, pace.reason);
@@ -142,6 +163,12 @@ fn ai(args: &[String]) -> Result<(), String> {
             &profile.0.to_string(),
             "-b",
             &batch.to_string(),
+            "-n",
+            &max_tokens.to_string(),
+            "--temp",
+            &temperature.to_string(),
+            "--single-turn",
+            "--no-display-prompt",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
@@ -162,21 +189,99 @@ fn engine() -> Result<PathBuf, String> {
     }
     #[cfg(windows)]
     {
-        let path = env::current_exe()
+        let installed = paths::data_dir().join("engine/b11160/llama-completion.exe");
+        let marker = paths::data_dir().join("engine/b11160/verified.sha256");
+        if installed.is_file()
+            && fs::read_to_string(marker).is_ok_and(|digest| {
+                digest == "b144d125972c57eb30062524269b31bf981dfb81d36fad6a1494e18814a06acc"
+            })
+        {
+            return Ok(installed);
+        }
+        let parent = env::current_exe()
             .map_err(|e| e.to_string())?
             .parent()
             .ok_or("no executable parent")?
-            .join("sidecar/llama-cli.exe");
-        if path.is_file() {
-            return Ok(path);
+            .to_path_buf();
+        for name in ["llama-completion.exe", "llama-cli.exe"] {
+            let path = parent.join("sidecar").join(name);
+            if path.is_file() {
+                return Ok(path);
+            }
         }
     }
-    Err("GGUF backend missing: set REND_LLAMA_CLI to a local llama-cli. The `gguf` in-process feature is not released.".into())
+    let setup = if cfg!(windows) {
+        "open Rend.exe → Settings → Get local engine, or set REND_LLAMA_CLI to a compatible local engine"
+    } else {
+        "set REND_LLAMA_CLI to a compatible local engine"
+    };
+    Err(format!(
+        "GGUF backend missing: {setup}. The `gguf` in-process feature is not released."
+    ))
 }
 fn models(args: &[String]) -> Result<(), String> {
     let cmd = args.first().map(String::as_str);
+    if cmd == Some("inspect") {
+        let path = opt(args, "--model").ok_or("provide --model FILE.gguf")?;
+        let index = gguf_index::read_index(Path::new(path))?;
+        println!(
+            "GGUF v3 directory: architecture {}, {} tensors, {} metadata entries, alignment {}, data offset {}, file {} bytes; index bounds only, no decode or model-fit claim",
+            index.architecture,
+            index.tensors.len(),
+            index.metadata_count,
+            index.alignment,
+            index.data_offset,
+            index.file_bytes
+        );
+        if let Some(name) = opt(args, "--name") {
+            let tensor = index
+                .tensors
+                .get(name)
+                .ok_or_else(|| format!("tensor {name} not found"))?;
+            println!(
+                "tensor {name}: GGML type {}, dimensions {:?}, absolute offset {}, encoded {} bytes",
+                tensor.ggml_type, tensor.dimensions, tensor.offset, tensor.encoded_bytes
+            );
+        }
+        if has(args, "--types") {
+            let mut counts = std::collections::BTreeMap::<u32, usize>::new();
+            for tensor in index.tensors.values() {
+                *counts.entry(tensor.ggml_type).or_default() += 1;
+            }
+            for (ggml_type, count) in counts {
+                println!("GGML type {ggml_type}: {count} tensors");
+            }
+        }
+        if has(args, "--metadata") {
+            for (key, value) in &index.metadata_scalars {
+                println!("{key}: {value}");
+            }
+        }
+        if let Some(token_id) = opt(args, "--token-id") {
+            let token_id: u64 = token_id.parse().map_err(|_| "invalid --token-id")?;
+            let file = fs::File::open(path).map_err(|e| format!("GGUF token open failed: {e}"))?;
+            let token = gguf_index::read_token(file, &index, token_id)?;
+            println!("token {token_id}: {token:?}");
+        }
+        if let Some(prefix) = opt(args, "--prefix") {
+            for (name, tensor) in index
+                .tensors
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix))
+            {
+                println!(
+                    "{name}: type {}, dimensions {:?}, encoded {} bytes",
+                    tensor.ggml_type, tensor.dimensions, tensor.encoded_bytes
+                );
+            }
+        }
+        return Ok(());
+    }
     if cmd != Some("scan") && cmd != Some("list") {
-        return Err("usage: rend models scan|list [--dir DIR]".into());
+        return Err(
+            "usage: rend models scan|list [--dir DIR] or inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX]"
+                .into(),
+        );
     }
     let dir = opt(args, "--dir")
         .map(PathBuf::from)
@@ -346,7 +451,7 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--stream]\n models scan|list [--dir DIR]\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
 }
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,1 @@
+Qwen one-position probe: token id 0; argmax token id 9535, logit 9.817520; KV 24576 bytes; reserved peak 636856 bytes / budget 1048576 bytes; elapsed 15.993s; no tokenizer, multi-token decode, hard process ceiling, or live CM claim

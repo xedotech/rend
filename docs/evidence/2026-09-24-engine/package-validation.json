@@ -1,0 +1,17 @@
+{
+  "archive": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\dist\\Rend-windows-debug-preview.zip",
+  "archive_bytes": 11188548,
+  "archive_sha256": "50639D69E3A649C9F5393BCF329CE69E433C30E9767CC5C2A3D8AF3DD0ACD5E4",
+  "extracted": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\target\\engine-package-check-c7ab469a15294a189fa8b7cad2d8e1cc",
+  "verified_files": [
+    "LICENSE",
+    "rend-cli.exe",
+    "Rend.exe",
+    "START_HERE.txt",
+    "sidecar/README.txt"
+  ],
+  "model_files": 0,
+  "engine_files": 0,
+  "packaged_vram_exit": 0,
+  "packaged_vram_output": "{\"plane\":\"vram\",\"status\":\"UNSUPPORTED\",\"cm\":null,\"wai\":null,\"peak_resident_bytes\":0,\"limit_bytes\":0,\"effective_addressable_bytes\":0,\"method\":\"no live GPU residency backend\",\"note\":\"VRAM proof skipped. Device discovery alone would not establish capacity.\"}"
+}

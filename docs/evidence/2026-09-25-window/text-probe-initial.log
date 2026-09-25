@@ -1,0 +1,23 @@
+   Compiling windows-sys v0.61.2
+   Compiling encode_unicode v1.0.0
+   Compiling unicode-width v0.2.2
+   Compiling portable-atomic v1.15.0
+   Compiling unit-prefix v0.5.2
+   Compiling esaxx-rs v0.1.10
+   Compiling rend-core v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-core)
+   Compiling console v0.16.6
+   Compiling tempfile v3.27.0
+   Compiling safetensors v0.8.0
+   Compiling indicatif v0.18.6
+   Compiling tokenizers v0.22.2
+   Compiling candle-core v0.11.0
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+warning: linker stdout: LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs; use /NODEFAULTLIB:library
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `rend-cli` (bin "rend") generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 33s
+     Running `target\debug\rend.exe probe text --model models/qwen2.5-0.5b-instruct-q3_k_m.gguf --tokenizer models/qwen2.5-0.5b-instruct-tokenizer.json --prompt ! --max-new-tokens 2 --budget-mib 64`
+rend: pinned tokenizer and GGUF vocabulary counts disagree
+error: process didn't exit successfully: `target\debug\rend.exe probe text --model models/qwen2.5-0.5b-instruct-q3_k_m.gguf --tokenizer models/qwen2.5-0.5b-instruct-tokenizer.json --prompt ! --max-new-tokens 2 --budget-mib 64` (exit code: 1)

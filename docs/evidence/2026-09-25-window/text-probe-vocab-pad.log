@@ -1,0 +1,6 @@
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.74s
+     Running `target\debug\rend.exe probe text --model models/qwen2.5-0.5b-instruct-q3_k_m.gguf --tokenizer models/qwen2.5-0.5b-instruct-tokenizer.json --prompt ! --max-new-tokens 2 --budget-mib 64`
+spec
+
+Rend raw-text probe: prompt IDs [0], generated IDs [9535, 198], 5 decoded bytes, KV 49152 bytes, owner reservation peak 7693077 / 67108864 bytes, elapsed 56.967s; tokenizer file-size floor only, no hard process ceiling, live CM or release chat claim

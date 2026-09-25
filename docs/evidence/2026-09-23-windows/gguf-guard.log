@@ -1,0 +1,8 @@
+    Checking rend-core v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-core)
+error: gguf feature is not implemented: do not label or ship this build as GGUF-enabled
+  --> crates\rend-core\src\lib.rs:14:1
+   |
+14 | compile_error!("gguf feature is not implemented: do not label or ship this build as GGUF-enabled");
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: could not compile `rend-core` (lib) due to 1 previous error

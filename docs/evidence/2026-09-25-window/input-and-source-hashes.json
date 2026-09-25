@@ -1,0 +1,42 @@
+[
+  {
+    "path": "models/qwen2.5-0.5b-instruct-q3_k_m.gguf",
+    "bytes": 432041824,
+    "sha256": "590d2479d401db206fe12a4562294d2de6211e06338a6e34fbad64b32f1469d0"
+  },
+  {
+    "path": "models/qwen2.5-0.5b-instruct-q4_0.gguf",
+    "bytes": 428730208,
+    "sha256": "7671c0c304e6ce5a7fc577bcb12aba01e2c155cc2efd29b2213c95b18edaf6ed"
+  },
+  {
+    "path": "crates/rend-core/src/gguf_index.rs",
+    "bytes": 14441,
+    "sha256": "0e97816e9a515ecd7cc8e4e4e209ecb60f26f05366a62601833f57824e6f35e0"
+  },
+  {
+    "path": "crates/rend-core/src/quant_window.rs",
+    "bytes": 6573,
+    "sha256": "ad8950ae0d97aaa5b625108a3dae74926933c121acf87fb51320c311be13ae51"
+  },
+  {
+    "path": "crates/rend-core/src/lib.rs",
+    "bytes": 479,
+    "sha256": "293a1fa52717e20709aea732385c9c02e78bd8770faa53f1139d88c23f86eb81"
+  },
+  {
+    "path": "crates/rend-cli/src/main.rs",
+    "bytes": 16338,
+    "sha256": "079119199293190cda7eb2761a7f474c78626ebf34f5b85aee523fb912d67e0c"
+  },
+  {
+    "path": "crates/rend-cli/src/tensor_probe.rs",
+    "bytes": 7185,
+    "sha256": "e667431fb7a2616faae1970a953f2ca60b2b3bbe2dd81fe38ba91a1f09a31b84"
+  },
+  {
+    "path": "scripts/product-smoke.ps1",
+    "bytes": 3017,
+    "sha256": "97e73b7cc8d10bd0a16ae2cf3251b3973a94388a248143c315097bb2b39be4f3"
+  }
+]

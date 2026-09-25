@@ -1,0 +1,2 @@
+GGUF v3 directory: architecture qwen2, 291 tensors, 26 metadata entries, alignment 32, data offset 5947744, file 428730208 bytes; index bounds only, no decode or model-fit claim
+tensor blk.0.attn_q.weight: GGML type 2, dimensions [896, 896], absolute offset 235048288, encoded 451584 bytes

@@ -1,0 +1,24 @@
+{
+  "method": "Pinned ggml b11160 to_float on one encoded row vs Rend first row dot of ones; no full decode, performance or memory claim",
+  "model": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\models\\qwen2.5-0.5b-instruct-q4_0.gguf",
+  "engine_dll": "C:\\Users\\THIS PC\\AppData\\Local\\Rend\\engine\\b11160\\ggml-base.dll",
+  "engine_dll_sha256": "4dd652a6267cae78ad1b2f2afcc9abcd6ae9a89a35f5eef5a139a69a1e21c343",
+  "comparisons": [
+    {
+      "tensor": "blk.0.attn_q.weight",
+      "ggml_type": 2,
+      "ggml_name": "q4_0",
+      "dimensions": [
+        896,
+        896
+      ],
+      "row_encoded_bytes": 504,
+      "reference_first_row_dot_ones": 0.18192291259765625,
+      "rend_first_row_dot_ones": 0.181923,
+      "absolute_difference": 8.74023437513749E-08,
+      "tolerance": 0.0010181922912597657,
+      "pass": true,
+      "rend_output": "row-window sample: blk.0.attn_q.weight, row 0; dot of ones 0.181923; reserved peak 4092 bytes / budget 1048576 bytes; elapsed 1.655s; one row only, no live CM or full-model fit claim"
+    }
+  ]
+}

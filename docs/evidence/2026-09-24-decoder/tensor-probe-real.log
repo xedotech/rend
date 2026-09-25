@@ -1,0 +1,5 @@
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.63s
+     Running `target\debug\rend.exe probe tensor --model models/qwen2.5-0.5b-instruct-q3_k_m.gguf --name blk.0.attn_q.weight --budget-mib 64`
+rend: unknown dtype for tensor 20
+error: process didn't exit successfully: `target\debug\rend.exe probe tensor --model models/qwen2.5-0.5b-instruct-q3_k_m.gguf --name blk.0.attn_q.weight --budget-mib 64` (exit code: 1)

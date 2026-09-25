@@ -1,0 +1,18 @@
+{
+  "method": "Extracted this local Windows preview zip on the build PC; not a clean-host install or release decoder test",
+  "archive": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\dist\\Rend-windows-release-preview.zip",
+  "archive_sha256": "9F193994B02A3FBD74E5BF81991DDDB36D4BD03150BC83D8DEFA5487F9E5D2DB",
+  "extracted_directory": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\target\\package-verified-610f623a-c72f-45b8-9112-6b5d9d1d5f77",
+  "names": [
+    "LICENSE",
+    "rend-cli.exe",
+    "Rend.exe",
+    "SHA256.json",
+    "START_HERE.txt",
+    "sidecar/README.txt"
+  ],
+  "manifest_entries_verified": 5,
+  "packaged_vram_exit_code": 0,
+  "packaged_vram_status": "UNSUPPORTED",
+  "packaged_vram_cm": null
+}

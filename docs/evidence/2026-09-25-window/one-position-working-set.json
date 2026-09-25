@@ -1,0 +1,11 @@
+{
+  "method": "One Windows process PeakWorkingSet64 sample about every 10ms; not a process-tree or physical ceiling",
+  "model": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\models\\qwen2.5-0.5b-instruct-q3_k_m.gguf",
+  "token_id": 0,
+  "declared_budget_bytes": 1048576,
+  "process_peak_working_set_bytes": 5472256,
+  "samples": 804,
+  "exit_code": 0,
+  "stdout": "Qwen one-position probe: token id 0; argmax token id 9535, logit 9.817520; KV 24576 bytes; reserved peak 636856 bytes / budget 1048576 bytes; elapsed 15.412s; no tokenizer, multi-token decode, hard process ceiling, or live CM claim",
+  "stderr": ""
+}

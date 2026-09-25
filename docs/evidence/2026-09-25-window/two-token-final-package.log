@@ -1,0 +1,9 @@
+   Compiling rend-cli v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-cli)
+   Compiling rend-app v0.1.0 (C:\Users\THIS PC\Desktop\Rend-greenfield-repo\rend\crates\rend-app)
+    Finished `release` profile [optimized] target(s) in 16.16s
+
+Algorithm       Hash                                                                   Path
+---------       ----                                                                   ----
+SHA256          36F90A4229531799D7FF5DBFCBD7A844DFCC8DAEF855D9E65C0B199B1EC821D3       C:\Users\THIS PC\Desktop\Rend-g…
+Preview archive built and names inspected; clean-host, SCF decode, live Proof and release gates remain open.
+

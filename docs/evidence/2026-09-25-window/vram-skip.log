@@ -1,0 +1,1 @@
+{"plane":"vram","status":"UNSUPPORTED","cm":null,"wai":null,"peak_resident_bytes":0,"limit_bytes":0,"effective_addressable_bytes":0,"method":"no live GPU residency backend","note":"VRAM proof skipped. Device discovery alone would not establish capacity."}

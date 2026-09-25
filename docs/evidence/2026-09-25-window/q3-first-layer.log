@@ -1,0 +1,1 @@
+Qwen first-layer probe: token id 151643; hidden mean 0.009344, Q norm 239.357559, KV 1024 bytes; reserved peak 47608 bytes / budget 1048576 bytes; elapsed 3.185s; one position-zero layer only, no generated token, live CM, or full-model fit claim

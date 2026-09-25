@@ -1,0 +1,30 @@
+[
+  {
+    "path": "Cargo.lock",
+    "sha256": "417915748182CF3BFE3C73CF08DFC3243A3E532DB335CFE6D78564D100D50054"
+  },
+  {
+    "path": "crates/rend-app/Cargo.toml",
+    "sha256": "9A1B7C04B8541757CDEE210847BDCF7B6AB2AC325E3641C3E39B8528DAFC360C"
+  },
+  {
+    "path": "crates/rend-app/src/main.rs",
+    "sha256": "CF9195C81F55680E6E0148B8F8F95740F08D52F636D220EF45C966D50843DE1A"
+  },
+  {
+    "path": "crates/rend-app/src/engine_download.rs",
+    "sha256": "4E9772113D8F728AB3EDC1CF2E0D6DFC007E2B1708D57EC13D1007E61D31139B"
+  },
+  {
+    "path": "crates/rend-cli/src/main.rs",
+    "sha256": "23A4B943871615370D30F4F2D1B34D94A848B1D85DDFBBE936F331D8E68112EC"
+  },
+  {
+    "path": "scripts/pack-windows.ps1",
+    "sha256": "41A40988DF00AB4086FF7D4F6123D43107BC5B76B984CB667DDA413002CC11A4"
+  },
+  {
+    "path": "scripts/measure-preview-engine.ps1",
+    "sha256": "B0CBAE0E2298DEEE24EFD1FDB896E0959DB25366E6336BF11D07ADAFC851C8D8"
+  }
+]

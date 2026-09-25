@@ -1,0 +1,36 @@
+{"type":"log","time":218613,"level":"info","msg":"llama_completion: llama backend init\n"}
+{"type":"log","time":218626,"level":"info","msg":"llama_completion: load the model and apply lora adapter, if any\n"}
+{"type":"fit_memory_breakdown","data":{"unit":"MiB","rows":[{"kind":"host","name":"Host","self":534,"model":228,"context":6,"compute":300},{"kind":"buffer_type","name":"CPU_REPACK","self":177,"model":177,"context":0,"compute":0}]}}
+{"type":"log","time":1349366,"level":"warn","msg":"load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden\n"}
+{"type":"log","time":1764057,"level":"info","msg":"cmn          init: llama threadpool init, n_threads = 2\n"}
+{"type":"log","time":1852345,"level":"info","msg":"\n"}
+{"type":"log","time":1852396,"level":"info","msg":"system_info: n_threads = 2 (n_threads_batch = 2) / 4 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | \n"}
+{"type":"log","time":1852397,"level":"info","msg":"\n"}
+{"type":"log","time":1852438,"level":"info","msg":"llama_completion: prompt: 'The sky is'\n"}
+{"type":"log","time":1852439,"level":"info","msg":"llama_completion: number of tokens in prompt = 3\n"}
+{"type":"log","time":1852441,"level":"info","msg":"   785 -> 'The'\n"}
+{"type":"log","time":1852442,"level":"info","msg":" 12884 -> ' sky'\n"}
+{"type":"log","time":1852442,"level":"info","msg":"   374 -> ' is'\n"}
+{"type":"log","time":1852442,"level":"info","msg":"\n"}
+{"type":"log","time":1852448,"level":"info","msg":"sampler seed: 644028547\n"}
+{"type":"log","time":1852487,"level":"info","msg":"sampler params: \n\trepeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000\n\tdry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64\n\ttop_k = 1, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.000\n\tmirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900\n"}
+{"type":"log","time":1852501,"level":"info","msg":"sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> dist \n"}
+{"type":"log","time":1852502,"level":"info","msg":"generate: n_ctx = 512, n_batch = 2048, n_predict = 4, n_keep = 0\n"}
+{"type":"log","time":1852502,"level":"info","msg":"\n"}
+{"type":"log","time":1852517,"level":"none","msg":"The"}
+{"type":"log","time":1852517,"level":"none","msg":" sky"}
+{"type":"log","time":1852518,"level":"none","msg":" is"}
+{"type":"log","time":1902113,"level":"none","msg":" painted"}
+{"type":"log","time":1927823,"level":"none","msg":" with"}
+{"type":"log","time":1952026,"level":"none","msg":" a"}
+{"type":"log","time":1979179,"level":"none","msg":" pattern"}
+{"type":"log","time":1979208,"level":"none","msg":"\n\n"}
+{"type":"log","time":1979214,"level":"info","msg":"common_perf_print:    sampling time =       2.38 ms\n"}
+{"type":"log","time":1979216,"level":"info","msg":"common_perf_print:    samplers time =       0.70 ms /     7 tokens\n"}
+{"type":"log","time":1979218,"level":"info","msg":"common_perf_print:        load time =     738.50 ms\n"}
+{"type":"log","time":1979221,"level":"info","msg":"common_perf_print: prompt eval time =      48.27 ms /     3 tokens (   16.09 ms per token,    62.15 tokens per second)\n"}
+{"type":"log","time":1979224,"level":"info","msg":"common_perf_print:        eval time =      75.86 ms /     3 runs   (   25.29 ms per token,    39.55 tokens per second)\n"}
+{"type":"log","time":1979226,"level":"info","msg":"common_perf_print:       total time =     126.87 ms /     6 tokens\n"}
+{"type":"log","time":1979229,"level":"info","msg":"common_perf_print: unaccounted time =       0.36 ms /   0.3 %      (total - sampling - prompt eval - eval) / (total)\n"}
+{"type":"log","time":1979230,"level":"info","msg":"common_perf_print:    graphs reused =          2\n"}
+{"type":"fit_memory_breakdown","data":{"unit":"MiB","rows":[{"kind":"host","name":"Host","self":712,"model":406,"context":6,"compute":300},{"kind":"buffer_type","name":"CPU_REPACK","self":177,"model":177,"context":0,"compute":0}]}}

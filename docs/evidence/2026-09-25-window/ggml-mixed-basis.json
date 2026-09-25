@@ -1,0 +1,358 @@
+{
+  "method": "Pinned ggml b11160 to_float on one encoded row vs Rend first row dot of ones; no full decode, performance or memory claim",
+  "model": "C:\\Users\\THIS PC\\Desktop\\Rend-greenfield-repo\\rend\\models\\qwen2.5-0.5b-instruct-q3_k_m.gguf",
+  "engine_dll": "C:\\Users\\THIS PC\\AppData\\Local\\Rend\\engine\\b11160\\ggml-base.dll",
+  "engine_dll_sha256": "4dd652a6267cae78ad1b2f2afcc9abcd6ae9a89a35f5eef5a139a69a1e21c343",
+  "comparisons": [
+    {
+      "tensor": "blk.0.attn_q.weight",
+      "ggml_type": 20,
+      "ggml_name": "iq4_nl",
+      "dimensions": [
+        896,
+        896
+      ],
+      "row_encoded_bytes": 504,
+      "reference_first_row_dot_ones": 0.17529785633087158,
+      "rend_first_row_dot_ones": 0.175298,
+      "absolute_difference": 1.4366912842733726E-07,
+      "tolerance": 0.001017529785633087,
+      "basis_comparisons": [
+        {
+          "column": 0,
+          "reference": -0.00019431114196777344,
+          "rend": -0.000194,
+          "absolute_difference": 3.1114196777343823E-07,
+          "tolerance": 1.0194311141967773E-06,
+          "pass": true
+        },
+        {
+          "column": 17,
+          "reference": 0.00680088996887207,
+          "rend": 0.006801,
+          "absolute_difference": 1.1003112792944136E-07,
+          "tolerance": 1.680088996887207E-06,
+          "pass": true
+        },
+        {
+          "column": 64,
+          "reference": -0.013555526733398438,
+          "rend": -0.013556,
+          "absolute_difference": 4.7326660156284117E-07,
+          "tolerance": 2.3555526733398437E-06,
+          "pass": true
+        },
+        {
+          "column": 255,
+          "reference": 0.006409645080566406,
+          "rend": 0.00641,
+          "absolute_difference": 3.5491943359364925E-07,
+          "tolerance": 1.6409645080566407E-06,
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "rend_output": "row-window sample: blk.0.attn_q.weight, row 0; dot of ones 0.175298; reserved peak 4092 bytes / budget 1048576 bytes; elapsed 2.036s; one row only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "blk.0.attn_output.weight",
+      "ggml_type": 6,
+      "ggml_name": "q5_0",
+      "dimensions": [
+        896,
+        896
+      ],
+      "row_encoded_bytes": 616,
+      "reference_first_row_dot_ones": -0.4060649871826172,
+      "rend_first_row_dot_ones": -0.406065,
+      "absolute_difference": 1.2817382821772583E-08,
+      "tolerance": 0.0010406064987182617,
+      "basis_comparisons": [
+        {
+          "column": 0,
+          "reference": 0.006591796875,
+          "rend": 0.006592,
+          "absolute_difference": 2.0312499999976946E-07,
+          "tolerance": 1.6591796875E-06,
+          "pass": true
+        },
+        {
+          "column": 17,
+          "reference": 0.0032958984375,
+          "rend": 0.003296,
+          "absolute_difference": 1.0156249999988473E-07,
+          "tolerance": 1.3295898437499999E-06,
+          "pass": true
+        },
+        {
+          "column": 64,
+          "reference": -0.006591796875,
+          "rend": -0.006592,
+          "absolute_difference": 2.0312499999976946E-07,
+          "tolerance": 1.6591796875E-06,
+          "pass": true
+        },
+        {
+          "column": 255,
+          "reference": -0.020294189453125,
+          "rend": -0.020294,
+          "absolute_difference": 1.8945312500046052E-07,
+          "tolerance": 3.0294189453125E-06,
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "rend_output": "row-window sample: blk.0.attn_output.weight, row 0; dot of ones -0.406065; reserved peak 4204 bytes / budget 1048576 bytes; elapsed 1.444s; one row only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "blk.0.attn_v.weight",
+      "ggml_type": 7,
+      "ggml_name": "q5_1",
+      "dimensions": [
+        896,
+        128
+      ],
+      "row_encoded_bytes": 672,
+      "reference_first_row_dot_ones": -0.14782142639160156,
+      "rend_first_row_dot_ones": -0.147821,
+      "absolute_difference": 4.2639160155455436E-07,
+      "tolerance": 0.0010147821426391601,
+      "basis_comparisons": [
+        {
+          "column": 0,
+          "reference": 0.0036106109619140625,
+          "rend": 0.003611,
+          "absolute_difference": 3.890380859375604E-07,
+          "tolerance": 1.3610610961914063E-06,
+          "pass": true
+        },
+        {
+          "column": 17,
+          "reference": 0.002044200897216797,
+          "rend": 0.002044,
+          "absolute_difference": 2.008972167970649E-07,
+          "tolerance": 1.2044200897216797E-06,
+          "pass": true
+        },
+        {
+          "column": 64,
+          "reference": 0.0015912055969238281,
+          "rend": 0.001591,
+          "absolute_difference": 2.0559692382815867E-07,
+          "tolerance": 1.1591205596923827E-06,
+          "pass": true
+        },
+        {
+          "column": 255,
+          "reference": -0.00458526611328125,
+          "rend": -0.004585,
+          "absolute_difference": 2.661132812503339E-07,
+          "tolerance": 1.458526611328125E-06,
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "rend_output": "row-window sample: blk.0.attn_v.weight, row 0; dot of ones -0.147821; reserved peak 4260 bytes / budget 1048576 bytes; elapsed 2.369s; one row only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "blk.1.ffn_down.weight",
+      "ggml_type": 12,
+      "ggml_name": "q4_K",
+      "dimensions": [
+        4864,
+        896
+      ],
+      "row_encoded_bytes": 2736,
+      "reference_first_row_dot_ones": 0.2816391587257385,
+      "rend_first_row_dot_ones": 0.281639,
+      "absolute_difference": 1.5872573855268968E-07,
+      "tolerance": 0.0010281639158725739,
+      "basis_comparisons": [
+        {
+          "column": 0,
+          "reference": 0.0018572211265563965,
+          "rend": 0.001857,
+          "absolute_difference": 2.211265563965576E-07,
+          "tolerance": 1.1857221126556396E-06,
+          "pass": true
+        },
+        {
+          "column": 17,
+          "reference": 0.0018572211265563965,
+          "rend": 0.001857,
+          "absolute_difference": 2.211265563965576E-07,
+          "tolerance": 1.1857221126556396E-06,
+          "pass": true
+        },
+        {
+          "column": 64,
+          "reference": 0.014010190963745117,
+          "rend": 0.01401,
+          "absolute_difference": 1.9096374511730352E-07,
+          "tolerance": 2.4010190963745116E-06,
+          "pass": true
+        },
+        {
+          "column": 255,
+          "reference": 0.010629713535308838,
+          "rend": 0.01063,
+          "absolute_difference": 2.8646469116266893E-07,
+          "tolerance": 2.062971353530884E-06,
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "rend_output": "row-window sample: blk.1.ffn_down.weight, row 0; dot of ones 0.281639; reserved peak 22196 bytes / budget 1048576 bytes; elapsed 1.883s; one row only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "blk.0.ffn_down.weight",
+      "ggml_type": 13,
+      "ggml_name": "q5_K",
+      "dimensions": [
+        4864,
+        896
+      ],
+      "row_encoded_bytes": 3344,
+      "reference_first_row_dot_ones": -3.4846383333206177,
+      "rend_first_row_dot_ones": -3.484638,
+      "absolute_difference": 3.3332061777358035E-07,
+      "tolerance": 0.0013484638333320618,
+      "basis_comparisons": [
+        {
+          "column": 0,
+          "reference": -0.006188392639160156,
+          "rend": -0.006188,
+          "absolute_difference": 3.926391601563259E-07,
+          "tolerance": 1.6188392639160156E-06,
+          "pass": true
+        },
+        {
+          "column": 17,
+          "reference": 0.011592864990234375,
+          "rend": 0.011593,
+          "absolute_difference": 1.350097656241389E-07,
+          "tolerance": 2.1592864990234375E-06,
+          "pass": true
+        },
+        {
+          "column": 64,
+          "reference": 0.004894256591796875,
+          "rend": 0.004894,
+          "absolute_difference": 2.565917968750872E-07,
+          "tolerance": 1.4894256591796876E-06,
+          "pass": true
+        },
+        {
+          "column": 255,
+          "reference": 0.021828174591064453,
+          "rend": 0.021828,
+          "absolute_difference": 1.745910644529447E-07,
+          "tolerance": 3.182817459106445E-06,
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "rend_output": "row-window sample: blk.0.ffn_down.weight, row 0; dot of ones -3.484638; reserved peak 22804 bytes / budget 1048576 bytes; elapsed 1.417s; one row only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "token_embd.weight",
+      "ggml_type": 20,
+      "ggml_name": "iq4_nl",
+      "dimensions": [
+        896,
+        151936
+      ],
+      "row_encoded_bytes": 504,
+      "reference_first_row_dot_ones": 0.18141865730285645,
+      "rend_first_row_dot_ones": 0.181419,
+      "absolute_difference": 3.4269714355161796E-07,
+      "tolerance": 0.0010181418657302856,
+      "basis_comparisons": [
+        {
+          "column": 0,
+          "reference": -0.012085914611816406,
+          "rend": -0.012086,
+          "absolute_difference": 8.538818359327127E-08,
+          "tolerance": 2.208591461181641E-06,
+          "pass": true
+        },
+        {
+          "column": 17,
+          "reference": 0.015584468841552734,
+          "rend": 0.015584,
+          "absolute_difference": 4.688415527337453E-07,
+          "tolerance": 2.558446884155273E-06,
+          "pass": true
+        },
+        {
+          "column": 64,
+          "reference": -0.010781288146972656,
+          "rend": -0.010781,
+          "absolute_difference": 2.8814697265559797E-07,
+          "tolerance": 2.078128814697266E-06,
+          "pass": true
+        },
+        {
+          "column": 255,
+          "reference": 0.003185272216796875,
+          "rend": 0.003185,
+          "absolute_difference": 2.7221679687510283E-07,
+          "tolerance": 1.3185272216796875E-06,
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "rend_output": "row-window sample: token_embd.weight, row 0; dot of ones 0.181419; reserved peak 4092 bytes / budget 1048576 bytes; elapsed 1.553s; one row only, no live CM or full-model fit claim"
+    },
+    {
+      "tensor": "output.weight",
+      "ggml_type": 8,
+      "ggml_name": "q8_0",
+      "dimensions": [
+        896,
+        151936
+      ],
+      "row_encoded_bytes": 952,
+      "reference_first_row_dot_ones": 0.22707998752593994,
+      "rend_first_row_dot_ones": 0.22708,
+      "absolute_difference": 1.2474060062661607E-08,
+      "tolerance": 0.001022707998752594,
+      "basis_comparisons": [
+        {
+          "column": 0,
+          "reference": -0.01027679443359375,
+          "rend": -0.010277,
+          "absolute_difference": 2.0556640624967704E-07,
+          "tolerance": 2.027679443359375E-06,
+          "pass": true
+        },
+        {
+          "column": 17,
+          "reference": 0.01702094078063965,
+          "rend": 0.017021,
+          "absolute_difference": 5.921936035296893E-08,
+          "tolerance": 2.702094078063965E-06,
+          "pass": true
+        },
+        {
+          "column": 64,
+          "reference": -0.009955167770385742,
+          "rend": -0.009955,
+          "absolute_difference": 1.6777038574188052E-07,
+          "tolerance": 1.9955167770385743E-06,
+          "pass": true
+        },
+        {
+          "column": 255,
+          "reference": 0.004023075103759766,
+          "rend": 0.004023,
+          "absolute_difference": 7.510375976595846E-08,
+          "tolerance": 1.4023075103759766E-06,
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "rend_output": "row-window sample: output.weight, row 0; dot of ones 0.227080; reserved peak 4540 bytes / budget 1048576 bytes; elapsed 1.471s; one row only, no live CM or full-model fit claim"
+    }
+  ]
+}

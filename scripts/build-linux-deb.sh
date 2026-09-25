@@ -11,7 +11,8 @@ cargo build --release -p rend-cli -p rend-app
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/256x256/apps" dist
-cp target/release/Rend target/release/rend "$stage/usr/bin/"
+cp target/release/rend-desktop "$stage/usr/bin/Rend"
+cp target/release/rend "$stage/usr/bin/rend"
 cp assets/rend.png "$stage/usr/share/icons/hicolor/256x256/apps/rend.png"
 cat > "$stage/DEBIAN/control" <<'EOF'
 Package: rend-preview
