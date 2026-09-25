@@ -44,7 +44,10 @@ pub struct Index {
     pub file_bytes: u64,
     pub metadata_count: u64,
     pub metadata_scalars: BTreeMap<String, MetadataScalar>,
+    pub tokenizer_model: Option<String>,
+    pub tokenizer_pre: Option<String>,
     pub tokenizer_tokens: Option<TokenArrayInfo>,
+    pub tokenizer_merges: Option<TokenArrayInfo>,
     pub tensors: BTreeMap<String, TensorInfo>,
 }
 
@@ -98,26 +101,48 @@ pub fn read_token<R: Read + Seek>(
 
 /// Visit tokenizer entries in GGUF order without retaining the vocabulary.
 pub fn visit_tokens<R: Read + Seek>(
-    mut source: R,
+    source: R,
     index: &Index,
-    mut visit: impl FnMut(u32, &str) -> Result<(), String>,
+    visit: impl FnMut(u32, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     let tokens = index
         .tokenizer_tokens
         .as_ref()
         .ok_or("GGUF tokenizer.ggml.tokens is missing")?;
-    let count = u32::try_from(tokens.count).map_err(|_| "GGUF token count exceeds u32")?;
+    visit_string_array(source, index.file_bytes, tokens, visit)
+}
+
+/// Visit tokenizer merge strings (`"A B"`) in GGUF order without retaining them.
+pub fn visit_merges<R: Read + Seek>(
+    source: R,
+    index: &Index,
+    visit: impl FnMut(u32, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let merges = index
+        .tokenizer_merges
+        .as_ref()
+        .ok_or("GGUF tokenizer.ggml.merges is missing")?;
+    visit_string_array(source, index.file_bytes, merges, visit)
+}
+
+fn visit_string_array<R: Read + Seek>(
+    mut source: R,
+    file_bytes: u64,
+    info: &TokenArrayInfo,
+    mut visit: impl FnMut(u32, &str) -> Result<(), String>,
+) -> Result<(), String> {
+    let count = u32::try_from(info.count).map_err(|_| "GGUF array count exceeds u32")?;
     let actual_file_bytes = source.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
-    if actual_file_bytes != index.file_bytes {
+    if actual_file_bytes != file_bytes {
         return Err("GGUF file length changed after index validation".into());
     }
     source
-        .seek(SeekFrom::Start(tokens.first_offset))
+        .seek(SeekFrom::Start(info.first_offset))
         .map_err(|e| e.to_string())?;
     let mut reader = Reader {
         source,
-        position: tokens.first_offset,
-        file_bytes: index.file_bytes,
+        position: info.first_offset,
+        file_bytes,
     };
     for id in 0..count {
         let token = reader.string(MAX_VALUE_STRING)?;
@@ -149,7 +174,10 @@ pub fn read_from<R: Read + Seek>(mut source: R) -> Result<Index, String> {
     let mut alignment = 32_u64;
     let mut seen_alignment = false;
     let mut metadata_scalars = BTreeMap::new();
+    let mut tokenizer_model = None;
+    let mut tokenizer_pre = None;
     let mut tokenizer_tokens = None;
+    let mut tokenizer_merges = None;
     for _ in 0..metadata_count {
         let key = reader.string(65_535)?;
         let value_type = reader.u32()?;
@@ -184,6 +212,41 @@ pub fn read_from<R: Read + Seek>(mut source: R) -> Result<Index, String> {
                     first_offset,
                     count,
                 });
+            }
+            "tokenizer.ggml.merges" => {
+                if value_type != 9 || tokenizer_merges.is_some() {
+                    return Err("invalid or duplicate tokenizer.ggml.merges".into());
+                }
+                let element_type = reader.u32()?;
+                let count = reader.u64()?;
+                if element_type != 8 || count > MAX_ARRAY_ELEMENTS {
+                    return Err("unsupported GGUF tokenizer merges array".into());
+                }
+                let first_offset = reader.position;
+                for _ in 0..count {
+                    reader.skip_value(8, 1)?;
+                }
+                tokenizer_merges = Some(TokenArrayInfo {
+                    first_offset,
+                    count,
+                });
+            }
+            "tokenizer.ggml.model" | "tokenizer.ggml.pre" => {
+                if value_type != 8 {
+                    return Err(format!("invalid GGUF {key} metadata type"));
+                }
+                let value = reader.string(64)?;
+                if key == "tokenizer.ggml.model" {
+                    if tokenizer_model.is_some() {
+                        return Err("duplicate tokenizer.ggml.model".into());
+                    }
+                    tokenizer_model = Some(value);
+                } else {
+                    if tokenizer_pre.is_some() {
+                        return Err("duplicate tokenizer.ggml.pre".into());
+                    }
+                    tokenizer_pre = Some(value);
+                }
             }
             _ if matches!(value_type, 0..=7 | 10..=12) => {
                 let value = reader.scalar(value_type)?;
@@ -289,7 +352,10 @@ pub fn read_from<R: Read + Seek>(mut source: R) -> Result<Index, String> {
         file_bytes,
         metadata_count,
         metadata_scalars,
+        tokenizer_model,
+        tokenizer_pre,
         tokenizer_tokens,
+        tokenizer_merges,
         tensors,
     })
 }

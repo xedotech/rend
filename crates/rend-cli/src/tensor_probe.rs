@@ -4,7 +4,7 @@ use candle_core::quantized::{gguf_file, QMatMul};
 use candle_core::{DType, Device, Module, Tensor};
 use rend_core::budget::{BudgetTracker, Material, MemoryPlane};
 use rend_core::models;
-use rend_core::{quant_window, qwen_window};
+use rend_core::{gguf_bpe::GgufBpe, quant_window, qwen_window};
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
@@ -106,6 +106,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
                 | "sequence"
                 | "generate"
                 | "text"
+                | "gguf-text"
         )
     ) {
         return Err(
@@ -259,6 +260,29 @@ pub fn command(args: &[String]) -> Result<(), String> {
         )?;
         eprintln!(
             "\nRend raw-text probe: prompt IDs {:?}, generated IDs {:?}, {} decoded bytes, KV {} bytes, owner reservation peak {} / {} bytes, elapsed {:.3}s; tokenizer file-size floor only, no hard process ceiling, live CM or release chat claim",
+            result.prompt_ids,
+            result.generated_ids,
+            result.text.len(),
+            result.kv_bytes,
+            result.reserved_peak_bytes,
+            limit,
+            result.elapsed_seconds
+        );
+        return Ok(());
+    }
+    if kind == Some("gguf-text") {
+        let prompt = option(args, "--prompt").ok_or("provide --prompt TEXT")?;
+        let count: usize = option(args, "--max-new-tokens")
+            .unwrap_or("16")
+            .parse()
+            .map_err(|_| "invalid --max-new-tokens")?;
+        if !(1..=512).contains(&count) {
+            return Err("--max-new-tokens must be 1..512".into());
+        }
+        let result = gguf_text_probe(Path::new(model), prompt, count, limit, &cancel)?;
+        print!("{}", result.text);
+        eprintln!(
+            "\nRend GGUF-native text probe: prompt IDs {:?}, generated IDs {:?}, {} decoded bytes, KV {} bytes, owner reservation peak {} / {} bytes, elapsed {:.3}s; GGUF-embedded BPE tokenizer (no external file), no hard process ceiling, live CM or release chat claim",
             result.prompt_ids,
             result.generated_ids,
             result.text.len(),
@@ -546,6 +570,73 @@ pub fn greedy_probe(
         qwen_window::generate_greedy(&mut model, prompt_ids, max_new_tokens, &tracker, cancel)?;
     Ok(GreedyProbe {
         generated_ids: result.token_ids,
+        kv_bytes: result.kv_bytes,
+        reserved_peak_bytes: tracker.peak(),
+        elapsed_seconds: start.elapsed().as_secs_f64(),
+    })
+}
+
+/// Raw-text probe using the GGUF-embedded byte-level BPE tokenizer instead of
+/// the external HF tokenizer JSON. Same measurement surface as `text_probe`.
+pub fn gguf_text_probe(
+    model_path: &Path,
+    prompt: &str,
+    max_new_tokens: usize,
+    limit_bytes: u64,
+    cancel: &AtomicBool,
+) -> Result<tokenizer_probe::TextProbe, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled before tokenizer load".into());
+    }
+    if prompt.is_empty() {
+        return Err("prompt must not be empty".into());
+    }
+    let start = Instant::now();
+    let tracker =
+        BudgetTracker::new(MemoryPlane::Dram, limit_bytes).map_err(|e| format!("{e:?}"))?;
+    let mut model = quant_window::WindowModel::open(model_path)?;
+    model.set_reference_activation_rounding(true);
+    let tokenizer = GgufBpe::load(model.index(), model_path)?;
+    let prompt_ids = tokenizer.encode(prompt)?;
+    if prompt_ids.is_empty() {
+        return Err("prompt encoded to no tokens".into());
+    }
+    let ids: Vec<usize> = prompt_ids.iter().map(|id| *id as usize).collect();
+    let mut pending = Vec::new();
+    let mut streamed = String::new();
+    let result = qwen_window::generate_greedy_with(
+        &mut model,
+        &ids,
+        max_new_tokens,
+        &tracker,
+        cancel,
+        |id| {
+            let id = u32::try_from(id).map_err(|_| "generated token ID too large")?;
+            if tokenizer.is_padding(id) {
+                return Err(format!("model selected padded token ID {id}"));
+            }
+            if let Some(chunk) = tokenizer.push_token(&mut pending, id)? {
+                streamed.push_str(&chunk);
+            }
+            Ok(())
+        },
+    )?;
+    if !pending.is_empty() {
+        streamed.push_str(&String::from_utf8_lossy(&pending));
+    }
+    let generated_u32 = result
+        .token_ids
+        .iter()
+        .map(|id| u32::try_from(*id).map_err(|_| "generated token ID too large".to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let text = tokenizer.decode(&generated_u32)?;
+    if !text.starts_with(&streamed) {
+        return Err("streamed GGUF-BPE text disagrees with full decode".into());
+    }
+    Ok(tokenizer_probe::TextProbe {
+        prompt_ids,
+        generated_ids: result.token_ids,
+        text,
         kv_bytes: result.kv_bytes,
         reserved_peak_bytes: tracker.peak(),
         elapsed_seconds: start.elapsed().as_secs_f64(),

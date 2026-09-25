@@ -1,6 +1,7 @@
 pub mod budget;
 pub mod cool_scheduler;
 pub mod genperf;
+pub mod gguf_bpe;
 pub mod gguf_index;
 pub mod license;
 pub mod models;
