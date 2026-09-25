@@ -4,7 +4,7 @@ use crate::budget::{BudgetTracker, Lease, Material};
 use crate::gguf_index::{self, Index, TensorInfo};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 // From ggml's pinned b11160 ggml-common.h / ggml-quants.c. These are decoded
@@ -39,26 +39,26 @@ impl<'a> LeasedVector<'a> {
 /// Keeps a validated directory and one file handle for repeated tensor calls.
 /// Sliding IO window for encoded tensor bytes. Rows are consumed in order,
 /// so one large read serves many rows instead of a syscall per row.
-const SCRATCH_CAP: usize = 256 * 1024;
+/// Per-reader sliding window. Rows are read sequentially, so a small window
+/// costs only extra refills; keeping it small preserves a low total floor
+/// when several row-parallel readers are active.
+const SCRATCH_CAP: usize = 64 * 1024;
 
-/// Directory/allocator memory is still outside `BudgetTracker` leases.
-pub struct WindowModel {
+/// Sliding IO window for encoded tensor bytes; each worker thread opens its
+/// own handle so rows can be read in parallel without shared cursors.
+struct WindowReader {
     file: File,
-    index: Index,
-    reference_activation_rounding: bool,
+    file_bytes: u64,
     scratch: Vec<u8>,
     scratch_start: u64,
     scratch_len: usize,
 }
 
-impl WindowModel {
-    pub fn open(path: &Path) -> Result<Self, String> {
-        let mut file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
-        let index = gguf_index::read_from(&mut file)?;
+impl WindowReader {
+    fn new(path: &Path, file_bytes: u64) -> Result<Self, String> {
         Ok(Self {
-            file,
-            index,
-            reference_activation_rounding: false,
+            file: File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?,
+            file_bytes,
             scratch: Vec::new(),
             scratch_start: 0,
             scratch_len: 0,
@@ -74,7 +74,7 @@ impl WindowModel {
         if offset < self.scratch_start
             || offset + len as u64 > self.scratch_start + self.scratch_len as u64
         {
-            let want = (self.index.file_bytes - offset).min(SCRATCH_CAP as u64) as usize;
+            let want = (self.file_bytes - offset).min(SCRATCH_CAP as u64) as usize;
             self.file
                 .seek(SeekFrom::Start(offset))
                 .map_err(|e| format!("GGUF window seek failed: {e}"))?;
@@ -87,6 +87,59 @@ impl WindowModel {
         }
         let base = (offset - self.scratch_start) as usize;
         Ok(&self.scratch[base..base + len])
+    }
+}
+
+/// Maximum row-parallel workers; outputs are per-row independent, so thread
+/// count cannot change results — only latency.
+const MATVEC_MAX_THREADS: usize = 4;
+
+fn matvec_threads(rows: usize, columns: usize) -> usize {
+    if rows.saturating_mul(columns) < 262_144 {
+        return 1;
+    }
+    if let Ok(v) = std::env::var("REND_MATVEC_THREADS") {
+        if let Ok(n) = v.parse::<usize>() {
+            return n.clamp(1, MATVEC_MAX_THREADS).min(rows);
+        }
+    }
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(MATVEC_MAX_THREADS)
+        .min(rows)
+}
+
+/// Directory/allocator memory is still outside `BudgetTracker` leases.
+pub struct WindowModel {
+    path: PathBuf,
+    reader: WindowReader,
+    index: Index,
+    reference_activation_rounding: bool,
+}
+
+impl WindowModel {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let mut file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
+        let index = gguf_index::read_from(&mut file)?;
+        let file_bytes = index.file_bytes;
+        Ok(Self {
+            path: path.to_path_buf(),
+            reader: WindowReader {
+                file,
+                file_bytes,
+                scratch: Vec::new(),
+                scratch_start: 0,
+                scratch_len: 0,
+            },
+            index,
+            reference_activation_rounding: false,
+        })
+    }
+
+    /// Returns the `len` encoded bytes at `offset` through the sliding window.
+    fn bytes_at(&mut self, offset: u64, len: usize) -> Result<&[u8], String> {
+        self.reader.bytes_at(offset, len)
     }
 
     /// Diagnostic: emulate the pinned ggml b11160 quantized kernels —
@@ -120,23 +173,62 @@ impl WindowModel {
             None
         };
         let output_bytes = rows.checked_mul(4).ok_or("output size overflow")?;
+        let threads = matvec_threads(rows, columns);
         let _scratch_lease = budget
-            .try_admit(Material::Weights, SCRATCH_CAP as u64)
+            .try_admit(Material::Weights, (SCRATCH_CAP * threads) as u64)
             .map_err(|e| format!("scratch admission rejected: {e:?}"))?;
         let output_lease = budget
             .try_admit(Material::Activations, output_bytes as u64)
             .map_err(|e| format!("output admission rejected: {e:?}"))?;
         let mut output = vec![0_f32; rows];
-        for (row, value) in output.iter_mut().enumerate() {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("cancelled during tensor calculation".into());
+        if threads <= 1 {
+            for (row, value) in output.iter_mut().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled during tensor calculation".into());
+                }
+                let row_offset = tensor_row_offset(&tensor, row, row_bytes)?;
+                let encoded = self.bytes_at(row_offset, row_bytes)?;
+                *value = match &act {
+                    Some(act) => dot_row_reference(encoded, tensor.ggml_type, act)?,
+                    None => dot_row(encoded, tensor.ggml_type, input)?,
+                };
             }
-            let row_offset = tensor_row_offset(&tensor, row, row_bytes)?;
-            let encoded = self.bytes_at(row_offset, row_bytes)?;
-            *value = match &act {
-                Some(act) => dot_row_reference(encoded, tensor.ggml_type, act)?,
-                None => dot_row(encoded, tensor.ggml_type, input)?,
-            };
+        } else {
+            // Row outputs are independent, so parallel chunks are
+            // bit-for-bit identical to the serial order.
+            let chunk = rows.div_ceil(threads);
+            let path = self.path.clone();
+            let file_bytes = self.index.file_bytes;
+            let act_ref = act.as_ref();
+            std::thread::scope(|s| {
+                let mut handles = Vec::new();
+                for (i, out_chunk) in output.chunks_mut(chunk).enumerate() {
+                    let base = i * chunk;
+                    let path = path.clone();
+                    let tensor = tensor.clone();
+                    handles.push(s.spawn(move || -> Result<(), String> {
+                        let mut reader = WindowReader::new(&path, file_bytes)?;
+                        for (j, value) in out_chunk.iter_mut().enumerate() {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err("cancelled during tensor calculation".into());
+                            }
+                            let row_offset = tensor_row_offset(&tensor, base + j, row_bytes)?;
+                            let encoded = reader.bytes_at(row_offset, row_bytes)?;
+                            *value = match act_ref {
+                                Some(act) => dot_row_reference(encoded, tensor.ggml_type, act)?,
+                                None => dot_row(encoded, tensor.ggml_type, input)?,
+                            };
+                        }
+                        Ok(())
+                    }));
+                }
+                for handle in handles {
+                    handle
+                        .join()
+                        .map_err(|_| "matvec worker panicked".to_string())??;
+                }
+                Ok::<(), String>(())
+            })?;
         }
         Ok(LeasedVector {
             values: output,

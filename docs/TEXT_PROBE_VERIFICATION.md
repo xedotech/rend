@@ -39,7 +39,7 @@ The earlier `Hello` mismatch has been traced and substantially resolved. The res
 
 ## Rend-owned chat surface (`ai --engine rend`)
 
-The decoder is now reachable from the default CLI as `rend ai --engine rend --model FILE.gguf --prompt TEXT` (ChatML template, greedy-only, `--raw` for untemplated parity prompts). No external engine process is spawned. On this PC: `Hello` → `Hello! How can I assist you today?` (10 tokens, 65.4 s, ~0.15 tok/s, KV 221,184 B, owner peak 1,095,664 B). Under `perf-launch --cap-mib 12` the same chat completed under a kernel Job Object commit cap with peak committed **10,883,072 B** and exit 0. This is an experimental preview path — scalar kernels are ~4 s/token-class slow — not a released feature.
+The decoder is now reachable from the default CLI as `rend ai --engine rend --model FILE.gguf --prompt TEXT` (ChatML template, greedy-only, `--raw` for untemplated parity prompts). No external engine process is spawned. On this PC: `Hello` → `Hello! How can I assist you today?` (10 tokens, 65.4 s, ~0.15 tok/s, KV 221,184 B, owner peak 1,095,664 B). Under `perf-launch --cap-mib 12` the same chat completed under a kernel Job Object commit cap with peak committed **10,883,072 B** and exit 0. Matvec rows are computed by up to 4 workers (each with its own file handle and 64 KiB sliding window); identical 17-forward work measured 49.6 s single-threaded versus 29.5 s — **1.68×** — bitwise-identical output, and the 12 MiB cap still holds (peak commit 10,850,304 B). `REND_MATVEC_THREADS` overrides the worker count for A/B measurement. This is an experimental preview path — scalar kernels are ~1.7 s/forward-class slow — not a released feature.
 
 ## Gate state
 
