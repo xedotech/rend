@@ -244,5 +244,57 @@
   "baseline_5forwards_s": 27.44,
   "buffered_io_5forwards_s": 20.58,
   "note": "~22-25% faster with sliding-window reads; remains compute-bound scalar emulation ~4-5 s/token; not comparable to the pinned engine"
+ },
+ "matched_ab": {
+  "task": "greedy decode, same model file, same machine, same prompt",
+  "engine": {
+   "binary": "target/llama-b11160-cpu/llama-completion.exe (pinned llama.cpp b11160, CPU)",
+   "flags": "-p PROMPT -n N --temp 0 --top-k 1 --repeat-penalty 1 -c 512 -t 2 --no-conversation",
+   "runs": [
+    {
+     "prompt": "Hello",
+     "n": 4,
+     "peak_committed_bytes": 618790912,
+     "elapsed_s": 2.68,
+     "eval_ms_per_token": 33.97,
+     "output": " SMARTS, I"
+    },
+    {
+     "prompt": "1+1=",
+     "n": 4,
+     "peak_committed_bytes": 618512384,
+     "elapsed_s": 3.497,
+     "eval_ms_per_token": 35.64,
+     "output": "2，这说明"
+    }
+   ]
+  },
+  "rend": {
+   "binary": "target/release/rend.exe probe enforce --limit-mib 2 -- probe generate ... --reference-activation-rounding",
+   "runs": [
+    {
+     "prompt_ids": [
+      9707
+     ],
+     "n": 4,
+     "cap_mib": 2,
+     "peak_committed_bytes": 1851392,
+     "elapsed_s": 21.447,
+     "generated_ids": [
+      79608,
+      50,
+      11,
+      358
+     ]
+    }
+   ]
+  },
+  "commit_ratio": "~334x less committed memory (618,790,912 / 1,851,392) on identical greedy output",
+  "speed_ratio": "~124x slower (engine ~34ms/tok vs Rend ~4200ms/tok scalar emulation)",
+  "caveats": [
+   "commit charge != resident working set; engine peak includes model mapping and compute buffers, Rend streams row windows",
+   "engine run was measured uncapped-in-practice (1 GiB cap); Rend at 2 MiB cap",
+   "single runs; kernel PeakProcessMemoryUsed; speed is an honest negative, not hidden"
+  ]
  }
 }

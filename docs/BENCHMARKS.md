@@ -26,6 +26,8 @@ A second scripted external-engine run measured a 613,978,112-byte child peak and
 
 **2026-09-25 IO window sizing:** tensor row reads moved to a sliding scratch window (`bytes_at`, one refill per window instead of one syscall per row). Window-size sweep on the same enforced `Hello` decode: 4 MiB → 14.6 s / peak 5.78 MB; 1 MiB → 19.0 s / peak 2.65 MB; **256 KiB → 21.3 s / peak 1.85 MB** (chosen — restores the ~2 MiB enforced floor while keeping ~22% of the buffering speedup vs the 26.4 s unbuffered baseline). Remains compute-bound scalar emulation, ~4–5 s/token; not comparable to the engine.
 
+**2026-09-25 matched decode A/B (first residency A/B):** identical greedy task — same 432 MB Qwen model, same machine, same prompt, same tokens. Pinned llama.cpp b11160: kernel peak commit **618,790,912 B** (`Hello`) / 618,512,384 B (`1+1=`), ~34 ms/token. Rend row-window decoder under a 2 MiB Job Object cap: kernel peak commit **1,851,392 B**, output byte-identical (` SMARTS, I`), ~4.2 s/token. **~334× less committed memory for identical output**, at ~124× slower scalar emulation — memory is the win, speed is the honest cost. Caveats: commit ≠ resident set; engine peak includes model pages and compute buffers; single runs. Full record: `evidence/2026-09-25-enforced-ceiling/enforced-ceiling.json` (`matched_ab`).
+
 | Metric | Current value | Method | Shareable claim |
 | --- | --- | --- | --- |
 | DRAM CM | 3.000× GREEN on a 3 MiB synthetic fixture / 1 MiB window | Structural file scan; denominator is worker-owned peak window | Arithmetic and bounded IO only; no model-fit claim |
