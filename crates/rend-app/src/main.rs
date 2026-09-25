@@ -3,7 +3,10 @@ mod engine_download;
 mod model_download;
 
 use eframe::egui;
-use rend_core::{genperf, license, models, paths, proof};
+use rend_core::budget::{BudgetTracker, MemoryPlane};
+use rend_core::{
+    genperf, gguf_bpe::GgufBpe, license, models, paths, proof, quant_window, qwen_window,
+};
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Read;
@@ -13,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const INK: egui::Color32 = egui::Color32::from_rgb(228, 235, 242);
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(153, 225, 202);
@@ -76,6 +79,7 @@ struct RendApp {
     prompt: String,
     profile: usize,
     temperature: f32,
+    rend_engine: bool,
     sessions: VecDeque<Session>,
     chat_rx: Option<Receiver<String>>,
     chat_child: Option<Arc<Mutex<Child>>>,
@@ -115,6 +119,7 @@ impl Default for RendApp {
             prompt: String::new(),
             profile: 0,
             temperature: 0.7,
+            rend_engine: false,
             sessions: VecDeque::from([Session { turns: vec![] }]),
             chat_rx: None,
             chat_child: None,
@@ -239,15 +244,19 @@ impl RendApp {
                     None
                 }
             });
-        let Some(engine) = engine.filter(|p| p.is_file()) else {
-            self.notice =
-                "Install the local engine in Settings or set REND_LLAMA_CLI to a compatible engine.".into();
-            return;
-        };
         let input = self.prompt.trim().to_owned();
         if input.is_empty() {
             return;
         }
+        let engine = engine.filter(|p| p.is_file());
+        if self.rend_engine || engine.is_none() {
+            if !self.rend_engine {
+                self.notice =
+                    "No local engine installed; using Rend's built-in experimental engine.".into();
+            }
+            return self.start_chat_rend();
+        }
+        let engine = engine.unwrap();
         if let Some(s) = self.sessions.back_mut() {
             s.turns.push(("You".into(), input));
         }
@@ -347,6 +356,50 @@ impl RendApp {
                     }
                     _ => {}
                 }
+            }
+            let _ = tx.send("\0END".into());
+        });
+    }
+    /// In-process experimental Rend decode: no engine download or child
+    /// process. Streams greedy tokens through the shared chat channel.
+    fn start_chat_rend(&mut self) {
+        let input = self.prompt.trim().to_owned();
+        if let Some(s) = self.sessions.back_mut() {
+            s.turns.push(("You".into(), input));
+        }
+        self.prompt.clear();
+        self.busy = true;
+        self.generation.clear();
+        // ChatML context from the last turns, matching the model's template.
+        let prompt = self
+            .sessions
+            .back()
+            .map(|s| {
+                s.turns
+                    .iter()
+                    .rev()
+                    .take(8)
+                    .rev()
+                    .map(|(role, text)| {
+                        let role = if role == "You" { "user" } else { "assistant" };
+                        format!("<|im_start|>{role}\n{text}<|im_end|>\n")
+                    })
+                    .collect::<String>()
+            })
+            .unwrap_or_default()
+            + "<|im_start|>assistant\n";
+        let model = PathBuf::from(self.model.clone());
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.chat_rx = Some(rx);
+        self.chat_stop = Some(stop.clone());
+        thread::spawn(move || {
+            if let Err(error) = rend_decode(&model, &prompt, 128, &stop, &tx) {
+                let _ = tx.send(if stop.load(Ordering::Relaxed) {
+                    "\nAnswer stopped.".to_string()
+                } else {
+                    format!("\nRend engine error: {error}")
+                });
             }
             let _ = tx.send("\0END".into());
         });
@@ -457,6 +510,14 @@ impl RendApp {
             }
         });
         ui.small("Laptop 8G uses a shorter context and smaller batch. These presets do not yet prove higher capacity.");
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.rend_engine, "Rend engine (experimental)");
+            if self.rend_engine {
+                ui.small(
+                    "Rend's own decoder · no engine download · very low memory · seconds per token",
+                );
+            }
+        });
         egui::ScrollArea::vertical()
             .max_height(420.0)
             .show(ui, |ui| {
@@ -911,6 +972,56 @@ impl eframe::App for RendApp {
                 });
         }
     }
+}
+
+/// Experimental Rend-owned greedy decode for the chat view. Streams decoded
+/// text over `tx` and honours `cancel`. Scalar row-window kernels are slow
+/// (seconds per token); the point is the bounded footprint, not speed.
+fn rend_decode(
+    model_path: &Path,
+    prompt: &str,
+    max_tokens: usize,
+    cancel: &AtomicBool,
+    tx: &mpsc::Sender<String>,
+) -> Result<(), String> {
+    let tracker =
+        BudgetTracker::new(MemoryPlane::Dram, 64 * 1024 * 1024).map_err(|e| format!("{e:?}"))?;
+    let mut model = quant_window::WindowModel::open(model_path)?;
+    model.set_reference_activation_rounding(true);
+    let tokenizer = GgufBpe::load(model.index(), model_path)?;
+    let prompt_ids = tokenizer.encode(prompt)?;
+    let ids: Vec<usize> = prompt_ids.iter().map(|id| *id as usize).collect();
+    let eos = qwen_window::QwenConfig::from_index(model.index())
+        .ok()
+        .and_then(|c| c.eos_token_id);
+    let start = Instant::now();
+    let mut pending = Vec::new();
+    let result =
+        qwen_window::generate_greedy_with(&mut model, &ids, max_tokens, &tracker, cancel, |id| {
+            if Some(id) == eos {
+                return Ok(());
+            }
+            let id = u32::try_from(id).map_err(|_| "generated token ID too large")?;
+            if tokenizer.is_padding(id) {
+                return Err(format!("model selected padded token ID {id}"));
+            }
+            if let Some(chunk) = tokenizer.push_token(&mut pending, id)? {
+                let _ = tx.send(chunk);
+            }
+            Ok(())
+        })?;
+    if !pending.is_empty() {
+        let _ = tx.send(String::from_utf8_lossy(&pending).into_owned());
+    }
+    let seconds = start.elapsed().as_secs_f64();
+    let _ = tx.send(format!(
+        "\n\n· Rend engine: {} tokens in {:.1}s ({:.2} tok/s), owner peak {} bytes",
+        result.token_ids.len(),
+        seconds,
+        result.token_ids.len() as f64 / seconds,
+        tracker.peak()
+    ));
+    Ok(())
 }
 
 #[cfg(test)]
