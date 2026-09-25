@@ -2,7 +2,7 @@
 //! It is not a tokenizer, hard process ceiling, or released decoder.
 use crate::budget::{BudgetTracker, Lease, Material};
 use crate::gguf_index::{Index, MetadataScalar};
-use crate::quant_window::{LeasedVector, WindowModel};
+use crate::quant_window::{f16_to_f32, f32_to_f16_bits, LeasedVector, WindowModel};
 use std::sync::atomic::AtomicBool;
 
 #[derive(Debug)]
@@ -99,10 +99,12 @@ impl QwenConfig {
     }
 }
 
+// ggml stores KV cache entries as f16 by default; matching that precision
+// both mirrors the pinned engine and halves KV bytes.
 pub struct FirstLayerResult<'a> {
     pub hidden: LeasedVector<'a>,
-    pub key: Vec<f32>,
-    pub value: Vec<f32>,
+    pub key: Vec<u16>,
+    pub value: Vec<u16>,
     pub q_l2: f32,
     _kv_lease: Lease<'a>,
 }
@@ -148,7 +150,7 @@ impl<'a> QwenSession<'a> {
         token_id: usize,
         cancel: &AtomicBool,
     ) -> Result<LeasedVector<'a>, String> {
-        self.step_with_trace(model, token_id, cancel, |_, _| {})
+        self.step_with_trace(model, token_id, cancel, |_, _| {}, |_, _, _| {})
     }
 
     fn step_with_trace(
@@ -157,6 +159,7 @@ impl<'a> QwenSession<'a> {
         token_id: usize,
         cancel: &AtomicBool,
         mut on_layer: impl FnMut(usize, &[f32]),
+        mut on_subop: impl FnMut(usize, &str, &[f32]),
     ) -> Result<LeasedVector<'a>, String> {
         if self.position >= self.config.context {
             return Err("token sequence exceeds Qwen context".into());
@@ -177,6 +180,7 @@ impl<'a> QwenSession<'a> {
                 &self.config,
                 self.budget,
                 cancel,
+                &mut on_subop,
             )?;
             if layer == 0 && self.position == 0 {
                 self.first_q_l2 = result.q_l2;
@@ -217,7 +221,7 @@ impl<'a> QwenSession<'a> {
         self.kv
             .iter()
             .flat_map(|layer| layer.iter())
-            .map(|entry| (entry._key.len() + entry._value.len()) * 4)
+            .map(|entry| (entry._key.len() + entry._value.len()) * 2)
             .sum()
     }
 }
@@ -232,8 +236,8 @@ fn argmax(logits: &[f32]) -> Result<(usize, f32), String> {
 }
 
 struct LayerKv<'a> {
-    _key: Vec<f32>,
-    _value: Vec<f32>,
+    _key: Vec<u16>,
+    _value: Vec<u16>,
     _lease: Lease<'a>,
 }
 
@@ -264,6 +268,7 @@ pub fn first_layer<'a>(
         &config,
         budget,
         cancel,
+        &mut |_, _, _| {},
     )
 }
 
@@ -285,8 +290,21 @@ pub fn one_position_with_trace<'a>(
     cancel: &AtomicBool,
     on_layer: impl FnMut(usize, &[f32]),
 ) -> Result<OnePositionResult<'a>, String> {
+    one_position_with_subops(model, token_id, budget, cancel, on_layer, |_, _, _| {})
+}
+
+/// Diagnostic only: additionally exposes named per-layer intermediates. The
+/// caller must account for any retained copies outside owner leases.
+pub fn one_position_with_subops<'a>(
+    model: &mut WindowModel,
+    token_id: usize,
+    budget: &'a BudgetTracker,
+    cancel: &AtomicBool,
+    on_layer: impl FnMut(usize, &[f32]),
+    on_subop: impl FnMut(usize, &str, &[f32]),
+) -> Result<OnePositionResult<'a>, String> {
     let mut session = QwenSession::new(model, budget)?;
-    let logits = session.step_with_trace(model, token_id, cancel, on_layer)?;
+    let logits = session.step_with_trace(model, token_id, cancel, on_layer, on_subop)?;
     let (top_id, top_logit) = argmax(&logits.values)?;
     let kv_bytes = session.kv_bytes();
     let first_q_l2 = session.first_q_l2;
@@ -306,14 +324,33 @@ pub fn sequence<'a>(
     budget: &'a BudgetTracker,
     cancel: &AtomicBool,
 ) -> Result<OnePositionResult<'a>, String> {
+    sequence_with_subops(model, token_ids, budget, cancel, |_, _| {}, |_, _, _| {})
+}
+
+/// Diagnostic only: steps the full sequence and emits per-layer and
+/// per-suboperation traces for the final position only. The caller must
+/// account for any retained copies outside owner leases.
+pub fn sequence_with_subops<'a>(
+    model: &mut WindowModel,
+    token_ids: &[usize],
+    budget: &'a BudgetTracker,
+    cancel: &AtomicBool,
+    mut on_layer: impl FnMut(usize, &[f32]),
+    mut on_subop: impl FnMut(usize, &str, &[f32]),
+) -> Result<OnePositionResult<'a>, String> {
     let mut session = QwenSession::new(model, budget)?;
     if token_ids.is_empty() || token_ids.len() > session.config.context {
         return Err("token sequence must fit the nonempty Qwen context".into());
     }
+    let last = token_ids.len() - 1;
     let mut logits = None;
-    for &token_id in token_ids {
+    for (index, &token_id) in token_ids.iter().enumerate() {
         drop(logits.take());
-        logits = Some(session.step(model, token_id, cancel)?);
+        logits = if index == last {
+            Some(session.step_with_trace(model, token_id, cancel, &mut on_layer, &mut on_subop)?)
+        } else {
+            Some(session.step(model, token_id, cancel)?)
+        };
     }
     let logits = logits.ok_or("no output logits")?;
     let (top_id, top_logit) = argmax(&logits.values)?;
@@ -388,6 +425,7 @@ pub fn generate_greedy_with(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn forward_layer<'a>(
     model: &mut WindowModel,
     layer: usize,
@@ -396,6 +434,7 @@ fn forward_layer<'a>(
     config: &QwenConfig,
     budget: &'a BudgetTracker,
     cancel: &AtomicBool,
+    on_subop: &mut impl FnMut(usize, &str, &[f32]),
 ) -> Result<FirstLayerResult<'a>, String> {
     let prefix = format!("blk.{layer}");
     let attention_input = normalized(
@@ -406,6 +445,7 @@ fn forward_layer<'a>(
         budget,
         cancel,
     )?;
+    on_subop(layer, "attn_norm", &attention_input.values);
     let mut q = projected_with_bias(
         model,
         &format!("{prefix}.attn_q"),
@@ -429,6 +469,8 @@ fn forward_layer<'a>(
         attention_context.position,
         config.rope_freq_base,
     )?;
+    // Trace names match llama.cpp: Qcur/Kcur are post-RoPE.
+    on_subop(layer, "Qcur", &q.values);
     let mut k = projected_with_bias(
         model,
         &format!("{prefix}.attn_k"),
@@ -445,6 +487,7 @@ fn forward_layer<'a>(
         budget,
         cancel,
     )?;
+    on_subop(layer, "Vcur", &v.values);
     drop(attention_input);
     apply_rope(
         &mut k.values,
@@ -452,13 +495,15 @@ fn forward_layer<'a>(
         attention_context.position,
         config.rope_freq_base,
     )?;
+    on_subop(layer, "Kcur", &k.values);
 
-    let kv_bytes = config.kv_width().checked_mul(8).ok_or("KV size overflow")?;
+    // KV cache entries are stored f16 like the pinned engine defaults.
+    let kv_bytes = config.kv_width().checked_mul(4).ok_or("KV size overflow")?;
     let kv_lease = budget
         .try_admit(Material::Kv, kv_bytes as u64)
         .map_err(|e| format!("KV admission rejected: {e:?}"))?;
-    let key = k.values.clone();
-    let value = v.values.clone();
+    let key: Vec<u16> = k.values.iter().map(|&v| f32_to_f16_bits(v)).collect();
+    let value: Vec<u16> = v.values.iter().map(|&v| f32_to_f16_bits(v)).collect();
     drop(k);
     drop(v);
     let attention_values = attention(
@@ -477,9 +522,12 @@ fn forward_layer<'a>(
         budget,
         cancel,
     )?;
+    on_subop(layer, "kqv_out", &attention_values.values);
+    on_subop(layer, "attn_out", &attention_output.values);
     add_in_place(&mut hidden.values, &attention_output.values)?;
     drop(attention_output);
     drop(attention_values);
+    on_subop(layer, "ffn_inp", &hidden.values);
 
     let ffn_input = normalized(
         model,
@@ -489,18 +537,21 @@ fn forward_layer<'a>(
         budget,
         cancel,
     )?;
+    on_subop(layer, "ffn_norm", &ffn_input.values);
     let mut gate = model.matvec(
         &format!("{prefix}.ffn_gate.weight"),
         &ffn_input.values,
         budget,
         cancel,
     )?;
+    on_subop(layer, "ffn_gate", &gate.values);
     let up = model.matvec(
         &format!("{prefix}.ffn_up.weight"),
         &ffn_input.values,
         budget,
         cancel,
     )?;
+    on_subop(layer, "ffn_up", &up.values);
     if gate.values.len() != config.feed_forward || up.values.len() != config.feed_forward {
         return Err("Qwen feed-forward width disagrees with metadata".into());
     }
@@ -510,6 +561,7 @@ fn forward_layer<'a>(
             return Err("non-finite SwiGLU activation".into());
         }
     }
+    on_subop(layer, "ffn_swiglu", &gate.values);
     drop(up);
     drop(ffn_input);
     let down = model.matvec(
@@ -518,6 +570,7 @@ fn forward_layer<'a>(
         budget,
         cancel,
     )?;
+    on_subop(layer, "ffn_out", &down.values);
     add_in_place(&mut hidden.values, &down.values)?;
     Ok(FirstLayerResult {
         hidden,
@@ -555,11 +608,65 @@ fn apply_rope(
     Ok(())
 }
 
+// Mirrors ggml_vec_dot_f16 on AVX2/F16C: f16 inputs are widened to f32 and
+// fused into four 8-lane accumulators (GGML_F16_STEP=32, EPR=8, ARR=4), then
+// reduced with ggml's fixed pairwise order.
+fn vec_dot_f16(x: &[u16], y: &[u16]) -> Result<f32, String> {
+    if x.len() != y.len() {
+        return Err("f16 dot operand width mismatch".into());
+    }
+    const STEP: usize = 32;
+    const ARR: usize = 4;
+    const EPR: usize = 8;
+    let n = x.len();
+    let np = n & !(STEP - 1);
+    let mut sum = [[0_f32; EPR]; ARR];
+    let mut i = 0;
+    while i < np {
+        for (j, lane) in sum.iter_mut().enumerate() {
+            for (l, acc) in lane.iter_mut().enumerate() {
+                let a = f16_to_f32(x[i + j * EPR + l]);
+                let b = f16_to_f32(y[i + j * EPR + l]);
+                *acc = a.mul_add(b, *acc);
+            }
+        }
+        i += STEP;
+    }
+    // GGML_F32x8_REDUCE: fold register pairs, then pairwise within the vector.
+    for j in 0..ARR / 2 {
+        let (low, high) = sum.split_at_mut(j + ARR / 2);
+        for (acc, &v) in low[j].iter_mut().zip(&high[0]) {
+            *acc += v;
+        }
+    }
+    {
+        let (first, rest) = sum.split_at_mut(1);
+        for (acc, &v) in first[0].iter_mut().zip(&rest[0]) {
+            *acc += v;
+        }
+    }
+    let t0: Vec<f32> = (0..EPR / 2)
+        .map(|m| sum[0][m] + sum[0][m + EPR / 2])
+        .collect();
+    let mut sumf = (t0[0] + t0[1]) + (t0[2] + t0[3]);
+    for i in np..n {
+        sumf += f16_to_f32(x[i]) * f16_to_f32(y[i]);
+    }
+    if !sumf.is_finite() {
+        return Err("non-finite f16 dot".into());
+    }
+    Ok(sumf)
+}
+
+// Mirrors the pinned engine's flash-attention chunk for f16 KV: Q is rounded
+// to f16, scores use vec_dot_f16, the softmax is online (running max with
+// rescale), and the V accumulator is stored in f16 via vec_mad_f16/scale_f16
+// semantics (one fused f32 multiply-add rounded back to f16 per element).
 fn attention<'a>(
     query: &[f32],
     past: &[LayerKv<'a>],
-    key: &[f32],
-    value: &[f32],
+    key: &[u16],
+    value: &[u16],
     config: &QwenConfig,
     budget: &'a BudgetTracker,
     cancel: &AtomicBool,
@@ -585,44 +692,50 @@ fn attention<'a>(
         }
         let q_offset = head * config.head_dim;
         let kv_offset = (head / repeat) * config.head_dim;
-        let q = &query[q_offset..q_offset + config.head_dim];
-        let score = |candidate: &[f32]| -> Result<f32, String> {
-            let k = &candidate[kv_offset..kv_offset + config.head_dim];
-            let dot = q.iter().zip(k).map(|(a, b)| a * b).sum::<f32>() * scale;
-            if !dot.is_finite() {
-                return Err("non-finite attention score".into());
+        let q_f16: Vec<u16> = query[q_offset..q_offset + config.head_dim]
+            .iter()
+            .map(|&v| f32_to_f16_bits(v))
+            .collect();
+        let mut vkq16 = vec![0_u16; config.head_dim];
+        let mut sum_exp = 0_f32;
+        let mut max_score = f32::NEG_INFINITY;
+        let mut visit = |key_bits: &[u16], value_bits: &[u16]| -> Result<(), String> {
+            let k = &key_bits[kv_offset..kv_offset + config.head_dim];
+            let v = &value_bits[kv_offset..kv_offset + config.head_dim];
+            let s = vec_dot_f16(k, &q_f16)? * scale;
+            let m_old = max_score;
+            let mut ms = 1_f32;
+            let mut vs = 1_f32;
+            if s > max_score {
+                max_score = s;
+                ms = if m_old.is_finite() {
+                    (m_old - s).exp()
+                } else {
+                    0.0
+                };
+                for acc in vkq16.iter_mut() {
+                    *acc = f32_to_f16_bits(f16_to_f32(*acc) * ms);
+                }
+            } else {
+                vs = (s - max_score).exp();
             }
-            Ok(dot)
+            for (acc, val) in vkq16.iter_mut().zip(v) {
+                *acc = f32_to_f16_bits(f16_to_f32(*val).mul_add(vs, f16_to_f32(*acc)));
+            }
+            sum_exp = sum_exp * ms + vs;
+            Ok(())
         };
-        let mut max_score = score(key)?;
         for entry in past {
-            max_score = max_score.max(score(&entry._key)?);
+            visit(&entry._key, &entry._value)?;
         }
-        let target = &mut output.values[q_offset..q_offset + config.head_dim];
-        let mut normalizer = 0_f32;
-        for entry in past {
-            let weight = (score(&entry._key)? - max_score).exp();
-            normalizer += weight;
-            for (out, val) in target
-                .iter_mut()
-                .zip(&entry._value[kv_offset..kv_offset + config.head_dim])
-            {
-                *out += weight * val;
-            }
-        }
-        let weight = (score(key)? - max_score).exp();
-        normalizer += weight;
-        for (out, val) in target
-            .iter_mut()
-            .zip(&value[kv_offset..kv_offset + config.head_dim])
-        {
-            *out += weight * val;
-        }
-        if !normalizer.is_finite() || normalizer <= 0.0 {
+        visit(key, value)?;
+        if !sum_exp.is_finite() || sum_exp <= 0.0 {
             return Err("invalid attention normalizer".into());
         }
-        for out in target {
-            *out /= normalizer;
+        let inv = 1.0 / sum_exp;
+        let target = &mut output.values[q_offset..q_offset + config.head_dim];
+        for (out, acc) in target.iter_mut().zip(&vkq16) {
+            *out = f16_to_f32(*acc) * inv;
         }
     }
     Ok(output)
@@ -780,16 +893,16 @@ mod tests {
         };
         let tracker = BudgetTracker::new(crate::budget::MemoryPlane::Dram, 1024).unwrap();
         let past = [LayerKv {
-            _key: vec![1.0, 0.0],
-            _value: vec![2.0, 4.0],
-            _lease: tracker.try_admit(Material::Kv, 16).unwrap(),
+            _key: vec![f32_to_f16_bits(1.0), f32_to_f16_bits(0.0)],
+            _value: vec![f32_to_f16_bits(2.0), f32_to_f16_bits(4.0)],
+            _lease: tracker.try_admit(Material::Kv, 8).unwrap(),
         }];
         let cancel = AtomicBool::new(false);
         let output = attention(
             &[1.0, 0.0, 0.0, 1.0],
             &past,
-            &[0.0, 1.0],
-            &[6.0, 8.0],
+            &[f32_to_f16_bits(0.0), f32_to_f16_bits(1.0)],
+            &[f32_to_f16_bits(6.0), f32_to_f16_bits(8.0)],
             &config,
             &tracker,
             &cancel,
@@ -797,7 +910,83 @@ mod tests {
         .unwrap();
         let favored = (1.0_f32 / 2.0_f32.sqrt()).exp();
         let past_weight = favored / (favored + 1.0);
-        assert!((output.values[0] - (past_weight * 2.0 + (1.0 - past_weight) * 6.0)).abs() < 1e-5);
-        assert!((output.values[2] - ((1.0 - past_weight) * 2.0 + past_weight * 6.0)).abs() < 1e-5);
+        // The fp16 VKQ accumulator rounds each step, so tolerance is fp16-level.
+        assert!((output.values[0] - (past_weight * 2.0 + (1.0 - past_weight) * 6.0)).abs() < 5e-3);
+        assert!((output.values[2] - ((1.0 - past_weight) * 2.0 + past_weight * 6.0)).abs() < 5e-3);
+    }
+
+    #[test]
+    fn f16_dot_uses_lane_accumulators_and_rounds_operands() {
+        // 64 lanes exercise the 4x8 register layout; fp16 rounding of a
+        // non-representable operand must appear in the result.
+        let x: Vec<u16> = (0..64).map(|v| f32_to_f16_bits(v as f32)).collect();
+        let y: Vec<u16> = vec![f32_to_f16_bits(0.5); 64];
+        let dot = vec_dot_f16(&x, &y).unwrap();
+        let plain: f32 = (0..64)
+            .map(|v| f16_to_f32(f32_to_f16_bits(v as f32)) * 0.5)
+            .sum();
+        assert!((dot - plain).abs() < 1e-3);
+        assert!(vec_dot_f16(&x[..2], &y[..3]).is_err());
+        let nonfinite = vec![f32_to_f16_bits(f32::INFINITY); 64];
+        assert!(vec_dot_f16(&x, &nonfinite).is_err());
+    }
+
+    #[test]
+    fn attention_accumulator_rounds_to_f16_each_token() {
+        // A current token with overwhelming score keeps output at fp16(V),
+        // matching the engine's fp16 accumulator instead of an exact f32 sum.
+        let config = QwenConfig {
+            embedding: 4,
+            feed_forward: 4,
+            heads: 1,
+            kv_heads: 1,
+            head_dim: 4,
+            layers: 1,
+            context: 2,
+            rms_epsilon: 1e-6,
+            rope_freq_base: 1_000_000.0,
+            eos_token_id: None,
+        };
+        let tracker = BudgetTracker::new(crate::budget::MemoryPlane::Dram, 1024).unwrap();
+        let past = [LayerKv {
+            _key: vec![
+                f32_to_f16_bits(-1.0),
+                f32_to_f16_bits(-1.0),
+                f32_to_f16_bits(-1.0),
+                f32_to_f16_bits(-1.0),
+            ],
+            _value: vec![
+                f32_to_f16_bits(1.001),
+                f32_to_f16_bits(2.0),
+                f32_to_f16_bits(3.0),
+                f32_to_f16_bits(4.0),
+            ],
+            _lease: tracker.try_admit(Material::Kv, 16).unwrap(),
+        }];
+        let cancel = AtomicBool::new(false);
+        let output = attention(
+            &[10.0, 0.0, 0.0, 0.0],
+            &past,
+            &[
+                f32_to_f16_bits(1.0),
+                f32_to_f16_bits(0.0),
+                f32_to_f16_bits(0.0),
+                f32_to_f16_bits(0.0),
+            ],
+            &[
+                f32_to_f16_bits(9.0),
+                f32_to_f16_bits(9.0),
+                f32_to_f16_bits(9.0),
+                f32_to_f16_bits(9.0),
+            ],
+            &config,
+            &tracker,
+            &cancel,
+        )
+        .unwrap();
+        // Current token dominates (score 10 vs negative), so output ~ fp16 path.
+        for value in &output.values {
+            assert!((*value - 9.0).abs() < 0.05);
+        }
     }
 }

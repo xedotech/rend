@@ -104,9 +104,24 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--engine-dir", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
-    parser.add_argument("--token-id", type=int, required=True)
+    parser.add_argument(
+        "--token-id",
+        type=str,
+        required=True,
+        help="single token ID or comma-separated token ID sequence",
+    )
     parser.add_argument("--inspect-ids", type=int, nargs="+", required=True)
     parser.add_argument("--trace-layers", action="store_true")
+    parser.add_argument(
+        "--no-repack",
+        action="store_true",
+        help="disable CPU_REPACK extra buffer types to force canonical vec_dot kernels",
+    )
+    parser.add_argument(
+        "--trace-pattern",
+        default="l_out,result_norm",
+        help="comma-separated node-name substrings captured by --trace-layers",
+    )
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     engine = args.engine_dir.resolve(strict=True)
@@ -174,7 +189,8 @@ def main() -> None:
             if ask:
                 if len(asked_names) < 200:
                     asked_names.append(name)
-                return args.trace_layers and ("l_out" in name or "result_norm" in name)
+                patterns = args.trace_pattern.split(",")
+                return args.trace_layers and any(p in name for p in patterns)
             size = ggml_base.ggml_nelements(tensor)
             if size <= 0 or size > 16384:
                 return False
@@ -190,6 +206,8 @@ def main() -> None:
     try:
         model_params = dll.llama_model_default_params()
         model_params.n_gpu_layers = 0
+        if args.no_repack:
+            model_params.use_extra_bufts = False
         model = dll.llama_model_load_from_file(os.fsencode(model_path), model_params)
         if not model:
             raise RuntimeError("llama model load failed")
@@ -206,14 +224,20 @@ def main() -> None:
             raise RuntimeError("llama context creation failed")
         vocabulary = dll.llama_model_get_vocab(model)
         count = dll.llama_vocab_n_tokens(vocabulary)
-        if args.token_id < 0 or args.token_id >= count:
+        token_ids = [int(part) for part in args.token_id.split(",") if part.strip()]
+        if not token_ids:
+            raise ValueError("no input token IDs supplied")
+        if any(index < 0 or index >= count for index in token_ids):
             raise ValueError("input token ID outside reference vocabulary")
         if any(index < 0 or index >= count for index in args.inspect_ids):
             raise ValueError("inspected token ID outside reference vocabulary")
-        token = (C.c_int32 * 1)(args.token_id)
-        batch = dll.llama_batch_get_one(token, 1)
-        if dll.llama_decode(context, batch) != 0:
-            raise RuntimeError(f"reference decode failed; callback errors: {callback_errors}")
+        for index in token_ids:
+            token = (C.c_int32 * 1)(index)
+            batch = dll.llama_batch_get_one(token, 1)
+            if dll.llama_decode(context, batch) != 0:
+                raise RuntimeError(
+                    f"reference decode failed; callback errors: {callback_errors}"
+                )
         pointer = dll.llama_get_logits_ith(context, -1)
         if not pointer:
             raise RuntimeError("reference logits missing")
@@ -223,7 +247,7 @@ def main() -> None:
             "method": "Pinned llama.cpp b11160 C ABI; one raw token, CPU, 512 context, no sampler; diagnostic only",
             "llama_version": version,
             "model_sha256": MODEL_SHA256,
-            "token_id": args.token_id,
+            "token_id": token_ids,
             "vocabulary_size": count,
             "top10": [{"id": index, "logit": values[index]} for index in best],
             "inspected": {str(index): values[index] for index in args.inspect_ids},

@@ -28,6 +28,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
                 | "row-values"
                 | "logits"
                 | "layer-trace"
+                | "sub-trace"
                 | "first-layer"
                 | "one-position"
                 | "sequence"
@@ -36,7 +37,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         )
     ) {
         return Err(
-            "usage: rend probe tensor|window|row|row-values|logits|layer-trace|first-layer|one-position|sequence|generate|text --model FILE.gguf [--tokenizer FILE.json --prompt TEXT] [--name TENSOR] --budget-mib N [--row N --column N] [--token-id N | --token-ids N,N,...] [--inspect-ids N,N,...] [--max-new-tokens N]".into(),
+            "usage: rend probe tensor|window|row|row-values|logits|layer-trace|sub-trace|first-layer|one-position|sequence|generate|text --model FILE.gguf [--tokenizer FILE.json --prompt TEXT] [--name TENSOR] --budget-mib N [--row N --column N] [--token-id N | --token-ids N,N,...] [--inspect-ids N,N,...] [--max-new-tokens N]".into(),
         );
     }
     let model = option(args, "--model").ok_or("provide --model FILE.gguf")?;
@@ -56,31 +57,63 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let reference_rounding = args
         .iter()
         .any(|argument| argument == "--reference-activation-rounding");
-    if reference_rounding && !matches!(kind, Some("logits" | "layer-trace")) {
+    if reference_rounding
+        && !matches!(
+            kind,
+            Some("logits" | "layer-trace" | "sub-trace" | "row" | "sequence" | "generate")
+        )
+    {
         return Err(
-            "--reference-activation-rounding is only for logits or layer-trace diagnostics".into(),
+            "--reference-activation-rounding is only for logits, layer-trace, sub-trace, row, sequence or generate diagnostics"
+                .into(),
         );
     }
     if kind == Some("layer-trace") {
-        let token_id: usize = option(args, "--token-id")
-            .ok_or("provide --token-id N")?
-            .parse()
-            .map_err(|_| "invalid --token-id")?;
+        let token_ids = trace_token_ids(args)?;
         let tracker = BudgetTracker::new(MemoryPlane::Dram, limit).map_err(|e| format!("{e:?}"))?;
         let mut model = quant_window::WindowModel::open(Path::new(model))?;
         model.set_reference_activation_rounding(reference_rounding);
         let mut layers = Vec::new();
-        let result = qwen_window::one_position_with_trace(
+        let result = qwen_window::sequence_with_subops(
             &mut model,
-            token_id,
+            &token_ids,
             &tracker,
             &cancel,
             |_, values| layers.push(values.to_vec()),
+            |_, _, _| {},
         )?;
         println!(
-            "{{\"token_id\":{token_id},\"layers\":{layers:?},\"top_id\":{},\"top_logit\":{},\"owner_reservation_peak_bytes\":{},\"trace_copies_unbudgeted\":true}}",
+            "{{\"token_ids\":{token_ids:?},\"layers\":{layers:?},\"top_id\":{},\"top_logit\":{},\"owner_reservation_peak_bytes\":{},\"trace_copies_unbudgeted\":true}}",
             result.top_id,
             result.top_logit,
+            tracker.peak()
+        );
+        return Ok(());
+    }
+    if kind == Some("sub-trace") {
+        let token_ids = trace_token_ids(args)?;
+        let tracker = BudgetTracker::new(MemoryPlane::Dram, limit).map_err(|e| format!("{e:?}"))?;
+        let mut model = quant_window::WindowModel::open(Path::new(model))?;
+        model.set_reference_activation_rounding(reference_rounding);
+        let mut subops = Vec::new();
+        let result = qwen_window::sequence_with_subops(
+            &mut model,
+            &token_ids,
+            &tracker,
+            &cancel,
+            |_, _| {},
+            |layer, name, values| {
+                subops.push((format!("{name}-{layer}"), values.to_vec()));
+            },
+        )?;
+        let mut entries = String::new();
+        for (name, values) in &subops {
+            entries.push_str(&format!("{name:?}:{values:?},"));
+        }
+        entries.pop();
+        println!(
+            "{{\"token_ids\":{token_ids:?},\"top_id\":{},\"subops\":{{{entries}}},\"owner_reservation_peak_bytes\":{},\"trace_copies_unbudgeted\":true}}",
+            result.top_id,
             tracker.peak()
         );
         return Ok(());
@@ -175,14 +208,21 @@ pub fn command(args: &[String]) -> Result<(), String> {
             if !(1..=512).contains(&count) {
                 return Err("--max-new-tokens must be 1..512".into());
             }
-            let result = greedy_probe(Path::new(model), &ids, count, limit, &cancel)?;
+            let result = greedy_probe(
+                Path::new(model),
+                &ids,
+                count,
+                limit,
+                &cancel,
+                reference_rounding,
+            )?;
             println!(
                 "Qwen greedy token-ID probe: prompt ids {:?}; generated ids {:?}; KV {} bytes; reserved peak {} bytes / budget {} bytes; elapsed {:.3}s; no tokenizer, hard process ceiling, live CM or release decode claim",
                 ids, result.generated_ids, result.kv_bytes, result.reserved_peak_bytes, limit, result.elapsed_seconds
             );
             return Ok(());
         }
-        let result = sequence_probe(Path::new(model), &ids, limit, &cancel)?;
+        let result = sequence_probe(Path::new(model), &ids, limit, &cancel, reference_rounding)?;
         println!(
             "Qwen token-ID sequence probe: input ids {:?}; argmax token id {}, logit {:.6}; KV {} bytes; reserved peak {} bytes / budget {} bytes; elapsed {:.3}s; no tokenizer, hard process ceiling, live CM or release decode claim",
             ids, result.top_id, result.top_logit, result.kv_bytes, result.reserved_peak_bytes, limit, result.elapsed_seconds
@@ -238,10 +278,27 @@ pub fn command(args: &[String]) -> Result<(), String> {
         let column: Option<usize> = option(args, "--column")
             .map(|value| value.parse().map_err(|_| "invalid --column"))
             .transpose()?;
-        let result = window_probe_at(Path::new(model), name, limit, &cancel, Some(row), column)?;
-        let input = column.map_or("ones".to_string(), |column| {
-            format!("basis column {column}")
-        });
+        let ramp = args.iter().any(|argument| argument == "--ramp");
+        if ramp && column.is_some() {
+            return Err("--ramp and --column are mutually exclusive".into());
+        }
+        let result = window_probe_at(
+            Path::new(model),
+            name,
+            limit,
+            &cancel,
+            Some(row),
+            column,
+            reference_rounding,
+            ramp,
+        )?;
+        let input = if ramp {
+            "ramp".to_string()
+        } else {
+            column.map_or("ones".to_string(), |column| {
+                format!("basis column {column}")
+            })
+        };
         println!(
             "row-window sample: {name}, row {row}; dot of {input} {:.6}; reserved peak {} bytes / budget {} bytes; elapsed {:.3}s; one row only, no live CM or full-model fit claim",
             result.output_mean,
@@ -283,15 +340,27 @@ fn parse_token_ids(text: &str) -> Result<Vec<usize>, String> {
         .collect()
 }
 
+fn trace_token_ids(args: &[String]) -> Result<Vec<usize>, String> {
+    if let Some(list) = option(args, "--token-ids") {
+        return parse_token_ids(list);
+    }
+    let token_id: usize = option(args, "--token-id")
+        .ok_or("provide --token-id N or --token-ids N,N,...")?
+        .parse()
+        .map_err(|_| "invalid --token-id")?;
+    Ok(vec![token_id])
+}
+
 pub fn window_probe(
     path: &Path,
     name: &str,
     limit_bytes: u64,
     cancel: &AtomicBool,
 ) -> Result<TensorProbe, String> {
-    window_probe_at(path, name, limit_bytes, cancel, None, None)
+    window_probe_at(path, name, limit_bytes, cancel, None, None, false, false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn window_probe_at(
     path: &Path,
     name: &str,
@@ -299,12 +368,15 @@ fn window_probe_at(
     cancel: &AtomicBool,
     row: Option<usize>,
     column: Option<usize>,
+    reference_rounding: bool,
+    ramp: bool,
 ) -> Result<TensorProbe, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled before tensor load".into());
     }
     let start = Instant::now();
     let mut model = quant_window::WindowModel::open(path)?;
+    model.set_reference_activation_rounding(reference_rounding);
     let info = model
         .index()
         .tensors
@@ -319,6 +391,11 @@ fn window_probe_at(
         .try_admit(Material::Heap, input_bytes)
         .map_err(|e| format!("input admission rejected: {e:?}"))?;
     let mut input = vec![if column.is_some() { 0_f32 } else { 1_f32 }; columns];
+    if ramp {
+        for (index, value) in input.iter_mut().enumerate() {
+            *value = ((index % 97) as f32 - 48.0) / 16.0;
+        }
+    }
     if let Some(column) = column {
         let selected = input
             .get_mut(column)
@@ -383,6 +460,7 @@ pub fn greedy_probe(
     max_new_tokens: usize,
     limit_bytes: u64,
     cancel: &AtomicBool,
+    reference_rounding: bool,
 ) -> Result<GreedyProbe, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled before model forward".into());
@@ -391,6 +469,7 @@ pub fn greedy_probe(
     let tracker =
         BudgetTracker::new(MemoryPlane::Dram, limit_bytes).map_err(|e| format!("{e:?}"))?;
     let mut model = quant_window::WindowModel::open(path)?;
+    model.set_reference_activation_rounding(reference_rounding);
     let result =
         qwen_window::generate_greedy(&mut model, prompt_ids, max_new_tokens, &tracker, cancel)?;
     Ok(GreedyProbe {
@@ -407,7 +486,7 @@ pub fn one_position_probe(
     limit_bytes: u64,
     cancel: &AtomicBool,
 ) -> Result<OnePositionProbe, String> {
-    sequence_probe(path, &[token_id], limit_bytes, cancel)
+    sequence_probe(path, &[token_id], limit_bytes, cancel, false)
 }
 
 pub fn sequence_probe(
@@ -415,6 +494,7 @@ pub fn sequence_probe(
     token_ids: &[usize],
     limit_bytes: u64,
     cancel: &AtomicBool,
+    reference_rounding: bool,
 ) -> Result<OnePositionProbe, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled before model forward".into());
@@ -423,6 +503,7 @@ pub fn sequence_probe(
     let tracker =
         BudgetTracker::new(MemoryPlane::Dram, limit_bytes).map_err(|e| format!("{e:?}"))?;
     let mut model = quant_window::WindowModel::open(path)?;
+    model.set_reference_activation_rounding(reference_rounding);
     let result = qwen_window::sequence(&mut model, token_ids, &tracker, cancel)?;
     Ok(OnePositionProbe {
         top_id: result.top_id,
@@ -451,7 +532,7 @@ pub fn first_layer_probe(
     if !hidden_mean.is_finite() {
         return Err("non-finite first-layer hidden mean".into());
     }
-    let kv_bytes = (result.key.len() + result.value.len()) * 4;
+    let kv_bytes = (result.key.len() + result.value.len()) * 2;
     Ok(FirstLayerProbe {
         hidden_mean,
         q_l2: result.q_l2,

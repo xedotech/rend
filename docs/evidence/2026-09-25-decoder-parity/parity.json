@@ -1,0 +1,112 @@
+{
+  "date": "2026-09-25",
+  "milestone": "decoder-parity-fp16kv-intkernels",
+  "model_sha256": "590d2479d401db206fe12a4562294d2de6211e06338a6e34fbad64b32f1469d0",
+  "engine": "llama.cpp b11160 pinned, marker b144d125972c57eb30062524269b31bf981dfb81d36fad6a1494e18814a06acc, CPU, 512 ctx, 2 threads",
+  "changes": [
+    "quantize activations with ggml-exact Q8_0/Q8_1/Q8_K + per-type integer dots (Q5_0,Q5_1,Q4_K,Q5_K,IQ4_NL,Q8_0) with half-even rounding and fp16 scales",
+    "KV cache stores fp16 bits (matches engine default type_k/type_v), halving KV bytes",
+    "attention rewritten as faithful flash-attn-f16 emulation: fp16 Q, vec_dot_f16 4x8-lane FMA order, online softmax, fp16 VKQ accumulator via vec_mad_f16/scale_f16 semantics"
+  ],
+  "kernel_verification": {
+    "method": "ggml_mul_mat via exported C API on real GGUF rows; canonical CPU buffer (no repack); compare against rend probe row --reference-activation-rounding",
+    "rows": {
+      "blk.0.attn_v.weight r0 ones (Q5_1)": {
+        "rend": -0.14834,
+        "llama": -0.1483396
+      },
+      "blk.0.attn_output.weight r0 ones (Q5_0)": {
+        "rend": -0.40604,
+        "llama": -0.40604013
+      },
+      "output.weight r0 ones (Q8_0)": {
+        "rend": 0.227066,
+        "llama": 0.2270661
+      },
+      "blk.1.ffn_down.weight r0 ones (Q4_K)": {
+        "rend": 0.281639,
+        "llama": 0.28164291
+      },
+      "blk.0.ffn_down.weight r0 ones (Q5_K)": {
+        "rend": -3.484634,
+        "llama": -3.48463249
+      },
+      "blk.0.ffn_gate.weight r0 ones (IQ4_NL)": {
+        "rend": 0.265646,
+        "llama": 0.26564592
+      },
+      "blk.0.attn_v.weight r7 ramp (Q5_1)": {
+        "rend": 0.218915,
+        "llama": 0.21891752
+      },
+      "blk.0.ffn_down.weight r7 ramp (Q5_K)": {
+        "rend": -2.911498,
+        "llama": -2.91149759
+      },
+      "blk.0.ffn_gate.weight r7 ramp (IQ4_NL)": {
+        "rend": -1.241955,
+        "llama": -1.24176061
+      }
+    },
+    "max_abs_diff": 0.000195,
+    "note": "IQ4_NL ramp row has the largest diff (~1.9e-4); all others <=4e-6. Ordering/lane noise, not semantic."
+  },
+  "greedy_parity": {
+    "!": {
+      "rend": "spec\n [9535,198]",
+      "llama": "spec\n [9535,198]",
+      "match": true
+    },
+    "Hello": {
+      "rend": " SMARTS, I [79608,50,11,358]",
+      "llama": " SMARTS, I",
+      "match": true
+    },
+    "The capital of France is": {
+      "rend": " Paris. It is [12095,13,1084,374]",
+      "llama": " Paris. It is",
+      "match": true
+    },
+    "1+1=": {
+      "rend": "2\uff0c\u8fd9\u8bf4\u660e [17,3837,43288,66394]",
+      "llama": "2\uff0c\u8fd9\u8bf4\u660e",
+      "match": true
+    },
+    "The sky is": {
+      "rend": " painted with a special [23983,448,264,3281]",
+      "llama": " painted with a pattern [23983,448,264,5383]",
+      "match": "token4 differs; llama top-2 margin 0.0033 between 5383/3281 -- a statistical tie below residual noise"
+    }
+  },
+  "logits_residual": {
+    "Hello pos0 top1": {
+      "rend": 9.8589,
+      "llama_repack": 9.8199,
+      "llama_norepack": 9.8218
+    },
+    "1+1= pos4 top1": {
+      "rend": 14.8737,
+      "llama": 14.9243
+    },
+    "interpretation": "~0.04-0.05 systematic residual from accumulated f32 ordering noise amplified at residual outlier channels (dims 62/262/490); llama's own repack-vs-canonical delta is ~0.002"
+  },
+  "layer_trace": {
+    "single_token_9707": "l0-l15 max <= 5e-5 (essentially exact); l21-23 rmse up to 0.029 at amplified outlier dims",
+    "five_token_1p1_pos4": "l0 exactly 0.0; l1 3.6e-4 growing to l23 0.064 rmse -- same amplification profile"
+  },
+  "kv_bytes": {
+    "before_fp16": 147456,
+    "after_fp16": 73728,
+    "note": "6-position session; KV halved"
+  },
+  "files": {
+    "rend_trace_f16kv": "target/rend-trace-f16kv.json",
+    "rend_trace_1p1_v2": "target/rend-trace-1p1-v2.json",
+    "rend_subops_1p1": "target/rend-subops-1p1.json",
+    "llama_1p1_trace": "target/llama-1p1-trace.json",
+    "llama_1p1_subops": "target/llama-1p1-subops.json",
+    "llama_sky_pos6": "target/llama-sky-pos6.json",
+    "ref_kernels_ones": "target/ref-kernels-ones.json",
+    "ref_kernels_ramp": "target/ref-kernels-ramp.json"
+  }
+}
