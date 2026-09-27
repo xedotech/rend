@@ -19,11 +19,15 @@ try {
     Copy-Item LICENSE "$stage/LICENSE"
     @'
 Rend development preview -- not a release-verified capacity accelerator.
-Open Rend.exe for the desktop app; rend-cli.exe is the command-line tool.
-No model or engine is bundled. In the app, use Models to get the curated Qwen
-model and Settings > Get local engine to fetch the pinned Windows CPU engine.
-Both downloads check their pinned file size and SHA-256. The engine is an
-external llama.cpp preview path, not Rend-controlled memory residency.
+Open Rend.exe for the desktop app; rend-cli.exe is the command-line tool
+(rend-cli.exe help, doctor, serve, fleet).
+No model is bundled. In the app, use Models to get the curated Qwen model.
+Chat runs Rend's own experimental in-process decoder with no engine download;
+Settings > Get local engine optionally fetches the pinned llama.cpp CPU engine.
+Both downloads check their pinned file size and SHA-256. The external engine is
+a preview path, not Rend-controlled memory residency.
+rend-cli.exe perf-launch --cap-mib N -- PROGRAM runs a program under a Windows
+Job Object commit cap; rend-cli.exe serve --cap-mib N does the same for a node.
 You can instead supply a trusted compatible llama-completion.exe or
 llama-cli.exe in sidecar/ with its required DLLs, or set REND_LLAMA_CLI.
 Manually selected model files receive only a preliminary GGUF header check.

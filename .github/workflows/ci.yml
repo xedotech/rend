@@ -1,0 +1,89 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal -c clippy,rustfmt
+          rustup default stable
+          rustc --version
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Doctor
+        run: cargo run --quiet --locked -p rend-cli -- doctor
+
+  package:
+    name: package (${{ matrix.os }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: appimagetool
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq libfuse2
+          curl -fsSL -o /usr/local/bin/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage || sudo curl -fsSL -o /usr/local/bin/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          sudo chmod +x /usr/local/bin/appimagetool
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: ./scripts/package-linux.sh
+      - name: Install test (deb)
+        if: runner.os == 'Linux'
+        run: |
+          sudo dpkg -i dist/rend_*_amd64.deb
+          rend doctor
+          test -x /usr/bin/Rend
+          sudo dpkg -r rend
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: ./scripts/package-macos.sh
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/pack-windows.ps1 -Profile release -Jobs 4
+          Expand-Archive dist/Rend-windows-release-preview.zip -DestinationPath $env:RUNNER_TEMP/rend-zip
+          & "$env:RUNNER_TEMP/rend-zip/rend-cli.exe" doctor
+          if ($LASTEXITCODE -ne 0) { throw 'packaged CLI failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rend-${{ runner.os }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
