@@ -2515,6 +2515,8 @@ version = "0.1.0"
 dependencies = [
  "candle-core",
  "rend-core",
+ "rend-serve",
+ "serde_json",
  "sha2",
  "tokenizers",
 ]
@@ -2522,6 +2524,17 @@ dependencies = [
 [[package]]
 name = "rend-core"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "rend-serve"
+version = "0.1.0"
+dependencies = [
+ "rend-core",
+ "serde_json",
+]
 
 [[package]]
 name = "renderdoc-sys"

@@ -1,0 +1,360 @@
+{
+    "node": "fleet",
+    "nodes": [
+        {
+            "errors": 0,
+            "healthy": true,
+            "inflight": 0,
+            "name": "rack1-n2",
+            "pinned": false,
+            "rejected_by_node": 0,
+            "routed": 2,
+            "seen_s_ago": 0.993783618,
+            "status": {
+                "ceiling": {
+                    "admission": "calibrated per-job envelope (base + KV per position)",
+                    "free_bytes": 50331648,
+                    "kernel": {
+                        "current_bytes": 66916352,
+                        "limit_bytes": 67108864,
+                        "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+                        "mechanism": "linux-cgroup-v1",
+                        "peak_bytes": 67108864
+                    },
+                    "limit_bytes": 50331648,
+                    "reserved_bytes": 0,
+                    "reserved_peak_bytes": 2375148
+                },
+                "host": {
+                    "arch": "x86_64",
+                    "available_bytes": 16179679232,
+                    "cpus": 4,
+                    "os": "linux",
+                    "tier": "edge",
+                    "total_bytes": 16877547520
+                },
+                "jobs": {
+                    "active": 0,
+                    "max_jobs": 1,
+                    "max_queue": 4,
+                    "queued": 0
+                },
+                "model": {
+                    "bytes": 432041824,
+                    "context": 32768,
+                    "id": "qwen2.5-0.5b-instruct-q3_k_m",
+                    "sampling": "greedy"
+                },
+                "node": "rack1-n2",
+                "process": {
+                    "peak_rss_bytes": 12218368,
+                    "rss_bytes": 12218368
+                },
+                "proof": {
+                    "cm": 6.437924861907959,
+                    "effective_addressable_bytes": 432041824,
+                    "kernel_enforced": true,
+                    "method": "live decode",
+                    "note": "CM = model bytes addressed by every decoded token / physical peak on this plane. GREEN needs completed work under a kernel ceiling. Not FLOPS, not a speed claim; VRAM plane unsupported.",
+                    "peak_basis": "kernel cgroup peak (includes page cache)",
+                    "peak_resident_bytes": 67108864,
+                    "plane": "dram",
+                    "status": "GREEN",
+                    "wai": 3.2311247088627137,
+                    "wai_unit": "completion tokens/s \u00d7 mean active jobs / peak GiB"
+                },
+                "recent": [
+                    {
+                        "completion_tokens": 19,
+                        "decode_s": 16.487364422,
+                        "envelope_bytes": 2375148,
+                        "finished_unix": 1790517924,
+                        "id": 3,
+                        "outcome": "completed",
+                        "owner_peak_bytes": 1341424,
+                        "prompt_tokens": 19,
+                        "queue_ms": 0
+                    },
+                    {
+                        "completion_tokens": 1,
+                        "decode_s": 8.1542199,
+                        "envelope_bytes": 1699308,
+                        "finished_unix": 1790517897,
+                        "id": 2,
+                        "outcome": "completed",
+                        "owner_peak_bytes": 1034224,
+                        "prompt_tokens": 12,
+                        "queue_ms": 13612
+                    },
+                    {
+                        "completion_tokens": 2,
+                        "decode_s": 13.613038745,
+                        "envelope_bytes": 1711596,
+                        "finished_unix": 1790517889,
+                        "id": 1,
+                        "outcome": "completed",
+                        "owner_peak_bytes": 1058800,
+                        "prompt_tokens": 13,
+                        "queue_ms": 0
+                    }
+                ],
+                "role": "node",
+                "throughput": {
+                    "busy_s": 38.254640233,
+                    "completion_tokens_per_busy_s": 0.5750936321973801,
+                    "mean_active_jobs": 0.5925819881785621
+                },
+                "totals": {
+                    "cancelled": 0,
+                    "completed": 3,
+                    "completion_tokens": 22,
+                    "failed": 0,
+                    "outcomes": {
+                        "cancelled": 0,
+                        "completed": 3,
+                        "failed": 0,
+                        "rejected_queue_full": 0,
+                        "rejected_timeout": 0,
+                        "rejected_too_large": 0
+                    },
+                    "prompt_tokens": 44,
+                    "rejected": 0,
+                    "requests": 3
+                },
+                "uptime_s": 64.555860617,
+                "version": "0.1.0"
+            },
+            "url": "http://127.0.0.1:8712"
+        },
+        {
+            "errors": 0,
+            "healthy": true,
+            "inflight": 0,
+            "name": "rack1-n3",
+            "pinned": false,
+            "rejected_by_node": 0,
+            "routed": 1,
+            "seen_s_ago": 0.993810285,
+            "status": {
+                "ceiling": {
+                    "admission": "calibrated per-job envelope (base + KV per position)",
+                    "free_bytes": 50331648,
+                    "kernel": {
+                        "current_bytes": 66490368,
+                        "limit_bytes": 67108864,
+                        "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+                        "mechanism": "linux-cgroup-v1",
+                        "peak_bytes": 67108864
+                    },
+                    "limit_bytes": 50331648,
+                    "reserved_bytes": 0,
+                    "reserved_peak_bytes": 1736172
+                },
+                "host": {
+                    "arch": "x86_64",
+                    "available_bytes": 16179679232,
+                    "cpus": 4,
+                    "os": "linux",
+                    "tier": "edge",
+                    "total_bytes": 16877547520
+                },
+                "jobs": {
+                    "active": 0,
+                    "max_jobs": 1,
+                    "max_queue": 4,
+                    "queued": 0
+                },
+                "model": {
+                    "bytes": 432041824,
+                    "context": 32768,
+                    "id": "qwen2.5-0.5b-instruct-q3_k_m",
+                    "sampling": "greedy"
+                },
+                "node": "rack1-n3",
+                "process": {
+                    "peak_rss_bytes": 11317248,
+                    "rss_bytes": 10977280
+                },
+                "proof": {
+                    "cm": 6.437924861907959,
+                    "effective_addressable_bytes": 432041824,
+                    "kernel_enforced": true,
+                    "method": "live decode",
+                    "note": "CM = model bytes addressed by every decoded token / physical peak on this plane. GREEN needs completed work under a kernel ceiling. Not FLOPS, not a speed claim; VRAM plane unsupported.",
+                    "peak_basis": "kernel cgroup peak (includes page cache)",
+                    "peak_resident_bytes": 67108864,
+                    "plane": "dram",
+                    "status": "GREEN",
+                    "wai": 0.5143235346374632,
+                    "wai_unit": "completion tokens/s \u00d7 mean active jobs / peak GiB"
+                },
+                "recent": [
+                    {
+                        "completion_tokens": 7,
+                        "decode_s": 19.129156685,
+                        "envelope_bytes": 1736172,
+                        "finished_unix": 1790517895,
+                        "id": 1,
+                        "outcome": "completed",
+                        "owner_peak_bytes": 1144816,
+                        "prompt_tokens": 15,
+                        "queue_ms": 0
+                    }
+                ],
+                "role": "node",
+                "throughput": {
+                    "busy_s": 19.129159013,
+                    "completion_tokens_per_busy_s": 0.3659334942661548,
+                    "mean_active_jobs": 0.29638618045269566
+                },
+                "totals": {
+                    "cancelled": 0,
+                    "completed": 1,
+                    "completion_tokens": 7,
+                    "failed": 0,
+                    "outcomes": {
+                        "cancelled": 0,
+                        "completed": 1,
+                        "failed": 0,
+                        "rejected_queue_full": 0,
+                        "rejected_timeout": 0,
+                        "rejected_too_large": 0
+                    },
+                    "prompt_tokens": 15,
+                    "rejected": 0,
+                    "requests": 1
+                },
+                "uptime_s": 64.541332473,
+                "version": "0.1.0"
+            },
+            "url": "http://127.0.0.1:8713"
+        },
+        {
+            "errors": 0,
+            "healthy": true,
+            "inflight": 0,
+            "name": "rack1-n1",
+            "pinned": false,
+            "rejected_by_node": 0,
+            "routed": 1,
+            "seen_s_ago": 0.993832455,
+            "status": {
+                "ceiling": {
+                    "admission": "calibrated per-job envelope (base + KV per position)",
+                    "free_bytes": 50331648,
+                    "kernel": {
+                        "current_bytes": 66641920,
+                        "limit_bytes": 67108864,
+                        "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+                        "mechanism": "linux-cgroup-v1",
+                        "peak_bytes": 67108864
+                    },
+                    "limit_bytes": 50331648,
+                    "reserved_bytes": 0,
+                    "reserved_peak_bytes": 1662444
+                },
+                "host": {
+                    "arch": "x86_64",
+                    "available_bytes": 16179679232,
+                    "cpus": 4,
+                    "os": "linux",
+                    "tier": "edge",
+                    "total_bytes": 16877547520
+                },
+                "jobs": {
+                    "active": 0,
+                    "max_jobs": 1,
+                    "max_queue": 4,
+                    "queued": 0
+                },
+                "model": {
+                    "bytes": 432041824,
+                    "context": 32768,
+                    "id": "qwen2.5-0.5b-instruct-q3_k_m",
+                    "sampling": "greedy"
+                },
+                "node": "rack1-n1",
+                "process": {
+                    "peak_rss_bytes": 11313152,
+                    "rss_bytes": 10985472
+                },
+                "proof": {
+                    "cm": 6.437924861907959,
+                    "effective_addressable_bytes": 432041824,
+                    "kernel_enforced": true,
+                    "method": "live decode",
+                    "note": "CM = model bytes addressed by every decoded token / physical peak on this plane. GREEN needs completed work under a kernel ceiling. Not FLOPS, not a speed claim; VRAM plane unsupported.",
+                    "peak_basis": "kernel cgroup peak (includes page cache)",
+                    "peak_resident_bytes": 67108864,
+                    "plane": "dram",
+                    "status": "GREEN",
+                    "wai": 0.5663903255521743,
+                    "wai_unit": "completion tokens/s \u00d7 mean active jobs / peak GiB"
+                },
+                "recent": [
+                    {
+                        "completion_tokens": 9,
+                        "decode_s": 16.343373162,
+                        "envelope_bytes": 1662444,
+                        "finished_unix": 1790517892,
+                        "id": 1,
+                        "outcome": "completed",
+                        "owner_peak_bytes": 1095664,
+                        "prompt_tokens": 9,
+                        "queue_ms": 0
+                    }
+                ],
+                "role": "node",
+                "throughput": {
+                    "busy_s": 16.343375836000003,
+                    "completion_tokens_per_busy_s": 0.5506818230402224,
+                    "mean_active_jobs": 0.2535412458339556
+                },
+                "totals": {
+                    "cancelled": 0,
+                    "completed": 1,
+                    "completion_tokens": 9,
+                    "failed": 0,
+                    "outcomes": {
+                        "cancelled": 0,
+                        "completed": 1,
+                        "failed": 0,
+                        "rejected_queue_full": 0,
+                        "rejected_timeout": 0,
+                        "rejected_too_large": 0
+                    },
+                    "prompt_tokens": 9,
+                    "rejected": 0,
+                    "requests": 1
+                },
+                "uptime_s": 64.460422533,
+                "version": "0.1.0"
+            },
+            "url": "http://127.0.0.1:8711"
+        }
+    ],
+    "nodes_total": 3,
+    "nodes_up": 3,
+    "note": "Fleet figures are sums of what live nodes report; each node enforces its own ceiling.",
+    "role": "fleet",
+    "routed": 4,
+    "throughput": {
+        "completion_tokens_per_busy_s_sum": 1.4917089495037572
+    },
+    "totals": {
+        "active": 0,
+        "completed": 5,
+        "completion_tokens": 38,
+        "free_bytes": 150994944,
+        "host_bytes": 50632642560,
+        "limit_bytes": 150994944,
+        "max_jobs": 3,
+        "peak_bytes": 201326592,
+        "queued": 0,
+        "rejected": 0,
+        "reserved_bytes": 0
+    },
+    "unplaced": 0,
+    "uptime_s": 68.267070062,
+    "version": "0.1.0"
+}

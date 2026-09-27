@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 // From ggml's pinned b11160 ggml-common.h / ggml-quants.c. These are decoded
 // scalar values, not quantization or a substitute for GGML's optimized kernels.
@@ -114,14 +115,37 @@ fn matvec_threads(rows: usize, columns: usize) -> usize {
 pub struct WindowModel {
     path: PathBuf,
     reader: WindowReader,
-    index: Index,
+    index: Arc<Index>,
     reference_activation_rounding: bool,
 }
 
 impl WindowModel {
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
-        let index = gguf_index::read_from(&mut file)?;
+        let index = Arc::new(gguf_index::read_from(&mut file)?);
+        Self::with_file(path, file, index)
+    }
+
+    /// Opens another handle on an already indexed model, so concurrent
+    /// sessions share one parsed directory instead of re-reading it.
+    pub fn open_shared(path: &Path, index: Arc<Index>) -> Result<Self, String> {
+        let file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
+        let len = file
+            .metadata()
+            .map_err(|e| format!("GGUF metadata failed: {e}"))?
+            .len();
+        if len != index.file_bytes {
+            return Err("GGUF file changed since it was indexed".into());
+        }
+        Self::with_file(path, file, index)
+    }
+
+    /// The parsed directory, for sharing with `open_shared`.
+    pub fn shared_index(&self) -> Arc<Index> {
+        Arc::clone(&self.index)
+    }
+
+    fn with_file(path: &Path, file: File, index: Arc<Index>) -> Result<Self, String> {
         let file_bytes = index.file_bytes;
         Ok(Self {
             path: path.to_path_buf(),

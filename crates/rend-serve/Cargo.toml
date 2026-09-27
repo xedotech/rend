@@ -1,0 +1,11 @@
+[package]
+name = "rend-serve"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Rend node server and fleet coordinator: admission under hard memory ceilings, OpenAI-compatible API, Prometheus metrics and web console."
+
+[dependencies]
+rend-core = { path = "../rend-core" }
+serde_json = "1"

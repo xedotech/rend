@@ -1,7 +1,5 @@
-//! Minimal Win32 Job Object bindings for the experimental physical-memory
-//! ceiling probe. Dependency-free FFI; used only by the `tensor-probe` CLI.
-
-#![cfg(windows)]
+//! Minimal Win32 Job Object bindings: a kernel-enforced per-process commit
+//! cap (`JOB_OBJECT_LIMIT_PROCESS_MEMORY`). Dependency-free FFI.
 #![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
 
 use std::ffi::OsStr;

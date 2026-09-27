@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rend-core", "crates/rend-cli", "crates/rend-app"]
+members = ["crates/rend-core", "crates/rend-cli", "crates/rend-serve", "crates/rend-app"]
 resolver = "2"
 
 [workspace.package]

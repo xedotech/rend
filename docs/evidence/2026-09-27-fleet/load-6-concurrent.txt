@@ -1,0 +1,7 @@
+(0, 200, 'rack1-n2', 'Hello! How can I assist you today?', 9, 34.17, 20597)
+(1, 200, 'rack1-n2', 'The capital of France is Paris.', 7, 20.6, 0)
+(2, 200, 'rack1-n3', 'Red', 1, 12.25, 0)
+(3, 200, 'rack1-n1', 'Bonjour!', 2, 14.21, 0)
+(4, 200, 'rack1-n3', '2+2 is equal to 4.', 9, 32.86, 12248)
+(5, 200, 'rack1-n1', 'Banana', 2, 27.36, 14201)
+wall 34.17 ok 6 of 6

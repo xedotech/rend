@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rend Console</title>
+<meta name="color-scheme" content="dark light">
+<style>
+:root{
+  --bg:#0a0c0f; --bg2:#0e1116; --surface:#12161c; --raised:#171c23; --line:rgba(255,255,255,.07); --line2:rgba(255,255,255,.12);
+  --ink:#e8edf3; --ink2:#b7c0cc; --muted:#7d8795; --accent:#8fe3c7; --accent2:#7aa7ff; --warn:#f2c46d; --bad:#ff7d7d; --good:#8fe3c7;
+  --glow:rgba(143,227,199,.16); --radius:18px; --shadow:0 1px 0 rgba(255,255,255,.04) inset, 0 20px 40px -24px rgba(0,0,0,.6);
+  --sans:"Inter","SF Pro Display",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: light){
+  :root:not([data-theme="dark"]){
+    --bg:#f5f6f8; --bg2:#eef0f3; --surface:#ffffff; --raised:#fafbfc; --line:rgba(10,20,30,.08); --line2:rgba(10,20,30,.14);
+    --ink:#0d1117; --ink2:#394350; --muted:#6a7482; --accent:#0f9d77; --accent2:#2f6fe4; --warn:#b7791f; --bad:#d64545; --good:#0f9d77;
+    --glow:rgba(15,157,119,.12); --shadow:0 1px 2px rgba(10,20,30,.05), 0 16px 32px -24px rgba(10,20,30,.25);
+  }
+}
+:root[data-theme="light"]{
+  --bg:#f5f6f8; --bg2:#eef0f3; --surface:#ffffff; --raised:#fafbfc; --line:rgba(10,20,30,.08); --line2:rgba(10,20,30,.14);
+  --ink:#0d1117; --ink2:#394350; --muted:#6a7482; --accent:#0f9d77; --accent2:#2f6fe4; --warn:#b7791f; --bad:#d64545; --good:#0f9d77;
+  --glow:rgba(15,157,119,.12); --shadow:0 1px 2px rgba(10,20,30,.05), 0 16px 32px -24px rgba(10,20,30,.25);
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+.scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;font-feature-settings:"ss01","cv11"}
+body{min-height:100vh;background:radial-gradient(1200px 600px at 80% -10%, var(--glow), transparent 60%), var(--bg)}
+a{color:var(--accent2)}
+:focus-visible{outline:2px solid var(--accent2);outline-offset:2px;border-radius:8px}
+.wrap{max-width:1240px;margin:0 auto;padding:20px 24px 64px}
+header.top{display:flex;align-items:center;gap:14px;padding:6px 0 22px;flex-wrap:wrap}
+.mark{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:linear-gradient(145deg,#1b222b,#0d1015);border:1px solid var(--line2)}
+.mark svg{width:20px;height:20px}
+.brand{font-weight:650;letter-spacing:.14em;font-size:14px}
+.pill{font-size:12px;padding:4px 10px;border-radius:999px;border:1px solid var(--line2);color:var(--ink2);background:var(--surface)}
+.pill.role{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,transparent)}
+.spacer{flex:1}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block;margin-right:6px;vertical-align:1px}
+.dot.ok{background:var(--good);box-shadow:0 0 0 4px color-mix(in srgb,var(--good) 18%,transparent)}
+.dot.bad{background:var(--bad)}
+button,.btn{font:inherit;font-size:13px;border-radius:10px;border:1px solid var(--line2);background:var(--raised);color:var(--ink);padding:8px 14px;cursor:pointer;transition:background .15s,border-color .15s}
+button:hover{border-color:color-mix(in srgb,var(--accent) 50%,var(--line2))}
+button.primary{background:var(--ink);color:var(--bg);border-color:transparent;font-weight:600}
+button.primary:hover{opacity:.9}
+button:disabled{opacity:.45;cursor:not-allowed}
+input,textarea,select{font:inherit;color:var(--ink);background:var(--bg2);border:1px solid var(--line2);border-radius:10px;padding:9px 12px}
+textarea{width:100%;resize:vertical;min-height:52px}
+h1{font-size:34px;line-height:1.1;letter-spacing:-.02em;margin:0 0 6px;font-weight:650}
+h2{font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 14px}
+p{color:var(--ink2);line-height:1.55;margin:0}
+.lede{max-width:760px;color:var(--ink2);font-size:15px}
+.grid{display:grid;gap:16px;grid-template-columns:repeat(12,1fr);margin-top:22px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);padding:20px 22px;box-shadow:var(--shadow);min-width:0}
+.s12{grid-column:span 12}.s8{grid-column:span 8}.s6{grid-column:span 6}.s4{grid-column:span 4}.s5{grid-column:span 5}.s7{grid-column:span 7}
+@media (max-width:980px){.s8,.s6,.s4,.s5,.s7{grid-column:span 12}}
+.hero{display:flex;gap:28px;align-items:flex-end;flex-wrap:wrap}
+.big{font-size:64px;font-weight:650;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
+.big small{font-size:22px;color:var(--muted);letter-spacing:0;margin-left:6px;font-weight:500}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:650;letter-spacing:.06em;padding:5px 10px;border-radius:999px;border:1px solid}
+.chip.GREEN{color:var(--good);border-color:color-mix(in srgb,var(--good) 45%,transparent);background:color-mix(in srgb,var(--good) 10%,transparent)}
+.chip.YELLOW{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,transparent);background:color-mix(in srgb,var(--warn) 10%,transparent)}
+.chip.UNSUPPORTED,.chip.RED{color:var(--muted);border-color:var(--line2)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:8px 18px;font-size:13px;margin-top:14px}
+.kv dt{color:var(--muted)} .kv dd{margin:0;font-family:var(--mono);font-size:12.5px;color:var(--ink2);text-align:right;overflow-wrap:anywhere}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+@media (max-width:640px){.stats{grid-template-columns:repeat(2,1fr)} .big{font-size:48px} .wrap{padding:16px 16px 48px} h1{font-size:28px} .card{padding:18px 16px} table{min-width:560px}}
+.stat{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:14px}
+.stat b{display:block;font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.stat span{font-size:12px;color:var(--muted)}
+.bar{position:relative;height:14px;border-radius:999px;background:var(--bg2);border:1px solid var(--line);overflow:hidden;margin:12px 0 8px}
+.bar i{position:absolute;inset:0 auto 0 0;background:linear-gradient(90deg,var(--accent),var(--accent2));border-radius:999px;transition:width .6s cubic-bezier(.2,.8,.2,1)}
+.bar em{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--warn);border-radius:2px}
+.legend{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+svg.spark{width:100%;height:64px;display:block;margin-top:8px}
+.foot{font-size:12px;color:var(--muted);margin-top:12px;line-height:1.5}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{font-weight:500;color:var(--muted);text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:10px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;vertical-align:middle}
+td.num,th.num{text-align:right}
+tr:last-child td{border-bottom:0}
+.minibar{height:6px;border-radius:99px;background:var(--bg2);overflow:hidden;min-width:90px}
+.minibar i{display:block;height:100%;background:var(--accent)}
+.chat{display:flex;flex-direction:column;gap:12px}
+.log{background:var(--bg2);border:1px solid var(--line);border-radius:14px;padding:14px;min-height:180px;max-height:380px;overflow:auto;font-size:14px;line-height:1.6}
+.msg{margin:0 0 14px}.msg:last-child{margin-bottom:0}
+.msg .who{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:2px}
+.msg.you .who{color:var(--accent2)} .msg.ai .who{color:var(--accent)}
+.msg .meta{font-family:var(--mono);font-size:11.5px;color:var(--muted);margin-top:4px}
+.row{display:flex;gap:10px;align-items:flex-end}
+.row textarea{flex:1}
+.banner{display:none;margin-top:18px;padding:14px 16px;border-radius:14px;border:1px solid color-mix(in srgb,var(--warn) 40%,transparent);background:color-mix(in srgb,var(--warn) 8%,transparent);color:var(--ink)}
+.banner.show{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.banner.bad{border-color:color-mix(in srgb,var(--bad) 45%,transparent);background:color-mix(in srgb,var(--bad) 8%,transparent)}
+.skeleton{background:linear-gradient(90deg,var(--bg2),var(--raised),var(--bg2));background-size:200% 100%;animation:sh 1.4s infinite;border-radius:10px;color:transparent!important}
+@keyframes sh{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.empty{color:var(--muted);font-size:13px;padding:18px 4px}
+details summary{cursor:pointer;color:var(--muted);font-size:13px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.tag{font-family:var(--mono);font-size:11.5px;padding:2px 8px;border-radius:6px;background:var(--bg2);border:1px solid var(--line);color:var(--ink2)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top" role="banner">
+    <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M5 19V5h7.2a4.3 4.3 0 0 1 0 8.6H5m7.2 0L19 19" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent)"/></svg></div>
+    <span class="brand">REND</span>
+    <span class="pill role" id="role">Connecting…</span>
+    <span class="pill" id="who"><span class="dot" id="dot"></span><span id="whoText">—</span></span>
+    <span class="spacer"></span>
+    <button id="theme" aria-label="Toggle light or dark theme">Theme</button>
+  </header>
+
+  <main id="main">
+    <section aria-labelledby="title">
+      <h1 id="title">Capacity you can prove.</h1>
+      <p class="lede" id="lede">Every request is admitted against a hard memory ceiling, decoded with Rend's own engine, and measured. Nothing on this page is estimated.</p>
+    </section>
+
+    <div class="banner" id="authBanner" role="alert">
+      <span>This server needs an access token.</span>
+      <label class="sr" for="token">Access token</label>
+      <input id="token" type="password" placeholder="Paste access token" autocomplete="off">
+      <button class="primary" id="saveToken">Connect</button>
+    </div>
+    <div class="banner bad" id="downBanner" role="alert">
+      <span id="downText">Can't reach this Rend server.</span>
+      <button id="retry">Retry now</button>
+    </div>
+
+    <div class="grid" id="nodeView">
+      <section class="card s7" aria-labelledby="proofH">
+        <h2 id="proofH">Live Proof · DRAM</h2>
+        <div class="hero">
+          <div><div class="big skeleton" id="cm">—</div><div style="margin-top:10px"><span class="chip UNSUPPORTED" id="proofStatus">WAITING</span></div></div>
+          <p id="proofText" style="max-width:420px">Send a message below to produce live evidence. Until work completes, there is nothing honest to show.</p>
+        </div>
+        <details style="margin-top:16px"><summary>How this number is measured</summary>
+          <dl class="kv" id="proofKv"></dl>
+          <p class="foot" id="proofNote"></p>
+        </details>
+      </section>
+
+      <section class="card s5" aria-labelledby="ceilH">
+        <h2 id="ceilH">Memory ceiling</h2>
+        <div class="legend"><span id="resText">Reserved —</span><span id="limText">Limit —</span></div>
+        <div class="bar" role="img" id="ceilBar" aria-label="Reserved share of the memory ceiling"><i id="resBar" style="width:0"></i><em id="peakMark" style="left:0;display:none"></em></div>
+        <svg class="spark" id="spark" viewBox="0 0 300 64" preserveAspectRatio="none" aria-hidden="true"></svg>
+        <dl class="kv" id="ceilKv"></dl>
+      </section>
+
+      <section class="card s12" aria-labelledby="jobsH">
+        <h2 id="jobsH">Work</h2>
+        <div class="stats">
+          <div class="stat"><b id="sActive">—</b><span>Running jobs</span></div>
+          <div class="stat"><b id="sQueued">—</b><span>Waiting for memory</span></div>
+          <div class="stat"><b id="sTps">—</b><span>Tokens / busy second</span></div>
+          <div class="stat"><b id="sDone">—</b><span>Completed · rejected</span></div>
+        </div>
+      </section>
+
+      <section class="card s7" aria-labelledby="chatH">
+        <h2 id="chatH">Playground</h2>
+        <div class="chat">
+          <div class="log" id="log" aria-live="polite"><div class="empty" id="logEmpty">Ask anything. The answer streams from this node's own decoder, under its ceiling.</div></div>
+          <div class="row">
+            <label class="sr" for="prompt">Message</label>
+            <textarea id="prompt" rows="2" placeholder="Ask the local model…"></textarea>
+            <button class="primary" id="send">Send</button>
+          </div>
+          <div class="legend"><span>Enter to send · Shift+Enter for a new line</span><span><label for="maxTok">Max tokens</label> <select id="maxTok"><option>32</option><option selected>64</option><option>128</option><option>256</option></select></span></div>
+        </div>
+      </section>
+
+      <section class="card s5" aria-labelledby="hostH">
+        <h2 id="hostH">Host</h2>
+        <dl class="kv" id="hostKv"></dl>
+      </section>
+
+      <section class="card s12" aria-labelledby="recentH">
+        <h2 id="recentH">Recent jobs</h2>
+        <div id="recentWrap" class="scroll"><div class="empty">No jobs yet.</div></div>
+      </section>
+    </div>
+
+    <div class="grid" id="fleetView" hidden>
+      <section class="card s12" aria-labelledby="fleetH">
+        <h2 id="fleetH">Fleet</h2>
+        <div class="stats">
+          <div class="stat"><b id="fUp">—</b><span>Nodes healthy</span></div>
+          <div class="stat"><b id="fLimit">—</b><span>Total ceiling</span></div>
+          <div class="stat"><b id="fFree">—</b><span>Free for new jobs</span></div>
+          <div class="stat"><b id="fTps">—</b><span>Tokens / busy s (sum)</span></div>
+        </div>
+        <p class="foot" id="fleetNote"></p>
+      </section>
+      <section class="card s12" aria-labelledby="nodesH">
+        <h2 id="nodesH">Nodes</h2>
+        <div id="nodesWrap" class="scroll"><div class="empty">No nodes have joined yet. Start one with <span class="tag">rend serve --join http://this-host:port</span>.</div></div>
+      </section>
+      <section class="card s12" aria-labelledby="fchatH">
+        <h2 id="fchatH">Playground · routed to the node with the most headroom</h2>
+        <div class="chat">
+          <div class="log" id="flog" aria-live="polite"><div class="empty">Requests go to whichever node can admit them.</div></div>
+          <div class="row"><label class="sr" for="fprompt">Message</label><textarea id="fprompt" rows="2" placeholder="Ask the fleet…"></textarea><button class="primary" id="fsend">Send</button></div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const store = { get(k){ try { return localStorage.getItem(k); } catch { return null; } }, set(k,v){ try { localStorage.setItem(k,v); } catch {} } };
+  let token = store.get("rend.token") || "";
+  const hist = [];
+  const theme = store.get("rend.theme"); if (theme) document.documentElement.dataset.theme = theme;
+  $("theme").onclick = () => { const next = (document.documentElement.dataset.theme === "light") ? "dark" : "light"; document.documentElement.dataset.theme = next; store.set("rend.theme", next); };
+
+  const fmtBytes = (b) => { if (b == null) return "n/a"; const u = ["B","KiB","MiB","GiB","TiB"]; let i = 0; b = Number(b); while (b >= 1024 && i < u.length-1) { b /= 1024; i++; } return (i ? b.toFixed(b < 10 ? 2 : 1) : b) + " " + u[i]; };
+  const fmtNum = (n, d=1) => n == null ? "—" : Number(n).toLocaleString(undefined, {maximumFractionDigits:d});
+  const headers = () => { const h = {"Content-Type":"application/json"}; if (token) h.Authorization = "Bearer " + token; return h; };
+  const kv = (el, rows) => { el.replaceChildren(...rows.flatMap(([k, v]) => { const dt = document.createElement("dt"); dt.textContent = k; const dd = document.createElement("dd"); dd.textContent = v; return [dt, dd]; })); };
+
+  function spark(values, limit) {
+    const svg = $("spark"); const W = 300, H = 64; svg.replaceChildren();
+    if (values.length < 2) return;
+    const max = Math.max(limit || 1, ...values);
+    const pts = values.map((v, i) => [i / (values.length - 1) * W, H - (v / max) * (H - 4) - 2]);
+    const ns = "http://www.w3.org/2000/svg";
+    const area = document.createElementNS(ns, "path");
+    area.setAttribute("d", "M0," + H + " " + pts.map(p => "L" + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ") + " L" + W + "," + H + " Z");
+    area.setAttribute("fill", "color-mix(in srgb, var(--accent) 16%, transparent)");
+    const line = document.createElementNS(ns, "path");
+    line.setAttribute("d", pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" "));
+    line.setAttribute("fill", "none"); line.setAttribute("stroke", "var(--accent)"); line.setAttribute("stroke-width", "1.6"); line.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.append(area, line);
+  }
+
+  function renderNode(s) {
+    $("role").textContent = "Node"; $("whoText").textContent = s.node + " · " + (s.model && s.model.id || "");
+    const p = s.proof || {};
+    const cm = $("cm"); cm.classList.remove("skeleton");
+    cm.replaceChildren(document.createTextNode(p.cm ? fmtNum(p.cm, 1) + "×" : "—"));
+    if (p.cm) { const sm = document.createElement("small"); sm.textContent = "CM"; cm.append(sm); }
+    const chip = $("proofStatus"); chip.className = "chip " + (p.status || "UNSUPPORTED"); chip.textContent = p.status === "UNSUPPORTED" ? "WAITING FOR WORK" : p.status;
+    const done = s.totals.completed;
+    $("proofText").textContent = done
+      ? `This node decoded ${fmtNum(s.totals.completion_tokens,0)} tokens from a ${fmtBytes(s.model.bytes)} model while its physical peak stayed at ${fmtBytes(p.peak_resident_bytes)}.` + (p.kernel_enforced ? " The operating system enforced the limit." : " No kernel limit is set, so this stays YELLOW — start the node with --cap-mib to enforce one.")
+      : "Send a message below to produce live evidence. Until work completes, there is nothing honest to show.";
+    kv($("proofKv"), [["Method", p.method], ["Model bytes addressed", fmtBytes(p.effective_addressable_bytes)], ["Physical peak", fmtBytes(p.peak_resident_bytes)], ["Peak basis", p.peak_basis], ["Kernel enforced", p.kernel_enforced ? "yes" : "no"], ["WAI", p.wai == null ? "n/a" : fmtNum(p.wai, 2)], ["WAI unit", p.wai_unit]]);
+    $("proofNote").textContent = p.note || "";
+    const c = s.ceiling; const pct = c.limit_bytes ? c.reserved_bytes / c.limit_bytes * 100 : 0;
+    $("resBar").style.width = pct.toFixed(1) + "%";
+    const pk = $("peakMark"); if (c.reserved_peak_bytes) { pk.style.display = "block"; pk.style.left = Math.min(99.5, c.reserved_peak_bytes / c.limit_bytes * 100).toFixed(1) + "%"; }
+    $("ceilBar").setAttribute("aria-label", `Reserved ${fmtBytes(c.reserved_bytes)} of ${fmtBytes(c.limit_bytes)}`);
+    $("resText").textContent = "Reserved " + fmtBytes(c.reserved_bytes); $("limText").textContent = "Limit " + fmtBytes(c.limit_bytes);
+    hist.push(c.reserved_bytes); if (hist.length > 120) hist.shift(); spark(hist, c.limit_bytes);
+    const k = c.kernel;
+    kv($("ceilKv"), [["Free for new jobs", fmtBytes(c.free_bytes)], ["Peak reserved", fmtBytes(c.reserved_peak_bytes)], ["Kernel limit", k ? fmtBytes(k.limit_bytes) + " · " + k.mechanism : "not set"], ["Kernel charged now", k ? fmtBytes(k.current_bytes) : "n/a"], ["Process RSS", fmtBytes(s.process.rss_bytes)], ["Admission", c.admission]]);
+    $("sActive").textContent = s.jobs.active + " / " + s.jobs.max_jobs; $("sQueued").textContent = s.jobs.queued;
+    $("sTps").textContent = fmtNum(s.throughput.completion_tokens_per_busy_s, 2); $("sDone").textContent = fmtNum(done,0) + " · " + fmtNum(s.totals.rejected,0);
+    const h = s.host;
+    kv($("hostKv"), [["System", h.os + " · " + h.arch], ["CPU threads", h.cpus], ["Installed RAM", fmtBytes(h.total_bytes)], ["Available now", fmtBytes(h.available_bytes)], ["Tier", h.tier || "n/a"], ["Model", s.model.id], ["Context", fmtNum(s.model.context,0) + " tokens"], ["Sampling", s.model.sampling], ["Version", s.version]]);
+    const rec = s.recent || [];
+    if (!rec.length) { $("recentWrap").replaceChildren(Object.assign(document.createElement("div"), {className:"empty", textContent:"No jobs yet."})); }
+    else {
+      const t = document.createElement("table");
+      t.innerHTML = "<thead><tr><th>#</th><th>Outcome</th><th class=num>Prompt</th><th class=num>Output</th><th class=num>Envelope</th><th class=num>Job peak</th><th class=num>Queue</th><th class=num>Time</th></tr></thead>";
+      const tb = document.createElement("tbody");
+      for (const j of rec) { const tr = document.createElement("tr"); [j.id, j.outcome.replaceAll("_"," "), j.prompt_tokens, j.completion_tokens, fmtBytes(j.envelope_bytes), fmtBytes(j.owner_peak_bytes), j.queue_ms + " ms", fmtNum(j.decode_s, 2) + " s"].forEach((v, i) => { const td = document.createElement("td"); td.textContent = v; if (i > 1) td.className = "num"; tr.append(td); }); tb.append(tr); }
+      t.append(tb); $("recentWrap").replaceChildren(t);
+    }
+  }
+
+  function renderFleet(s) {
+    $("nodeView").hidden = true; $("fleetView").hidden = false;
+    $("role").textContent = "Fleet"; $("whoText").textContent = s.nodes_up + " of " + s.nodes_total + " nodes";
+    $("title").textContent = "One ceiling per node. One view of the fleet.";
+    $("lede").textContent = "Each node enforces its own memory limit and admits work only when it fits. Requests go to the node with the most headroom; totals are sums of what nodes report.";
+    $("fUp").textContent = s.nodes_up + " / " + s.nodes_total; $("fLimit").textContent = fmtBytes(s.totals.limit_bytes); $("fFree").textContent = fmtBytes(s.totals.free_bytes);
+    $("fTps").textContent = fmtNum(s.throughput.completion_tokens_per_busy_s_sum, 2);
+    $("fleetNote").textContent = s.note + ` Routed ${s.routed}; unplaced ${s.unplaced}.`;
+    if (!s.nodes.length) return;
+    const t = document.createElement("table");
+    t.innerHTML = "<thead><tr><th>Node</th><th>Health</th><th>Model</th><th>Ceiling use</th><th class=num>Limit</th><th class=num>Jobs</th><th class=num>Tokens</th><th class=num>Proof</th><th class=num>Routed</th></tr></thead>";
+    const tb = document.createElement("tbody");
+    for (const n of s.nodes) {
+      const st = n.status || {}; const c = st.ceiling || {}; const tr = document.createElement("tr");
+      const cell = (v, cls) => { const td = document.createElement("td"); if (v instanceof Node) td.append(v); else td.textContent = v; if (cls) td.className = cls; tr.append(td); };
+      const name = document.createElement("span"); name.textContent = n.name; name.title = n.url;
+      cell(name);
+      const h = document.createElement("span"); const d = document.createElement("span"); d.className = "dot " + (n.healthy ? "ok" : "bad"); h.append(d, document.createTextNode(n.healthy ? "healthy" : "unreachable")); cell(h);
+      cell(st.model ? st.model.id : "—");
+      const mb = document.createElement("div"); mb.className = "minibar"; const mi = document.createElement("i"); mi.style.width = (c.limit_bytes ? c.reserved_bytes / c.limit_bytes * 100 : 0).toFixed(1) + "%"; mb.append(mi); cell(mb);
+      cell(fmtBytes(c.limit_bytes), "num"); cell(st.jobs ? st.jobs.active + "/" + st.jobs.max_jobs : "—", "num");
+      cell(st.totals ? fmtNum(st.totals.completion_tokens, 0) : "—", "num");
+      const pr = st.proof || {}; const ch = document.createElement("span"); ch.className = "chip " + (pr.status || "UNSUPPORTED"); ch.textContent = pr.cm ? fmtNum(pr.cm,1) + "× " + pr.status : "—"; cell(ch, "num");
+      cell(n.routed, "num"); tb.append(tr);
+    }
+    t.append(tb); $("nodesWrap").replaceChildren(t);
+  }
+
+  let failures = 0;
+  async function refresh() {
+    try {
+      const r = await fetch("/v1/status", {headers: headers(), cache: "no-store"});
+      if (r.status === 401) { $("authBanner").classList.add("show"); $("dot").className = "dot bad"; return; }
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      $("authBanner").classList.remove("show"); $("downBanner").classList.remove("show");
+      const s = await r.json(); failures = 0; $("dot").className = "dot ok";
+      if (s.role === "fleet") renderFleet(s); else renderNode(s);
+    } catch (e) {
+      failures++; $("dot").className = "dot bad";
+      if (failures > 1) { $("downText").textContent = "Can't reach this Rend server (" + e.message + "). It may have stopped or restarted."; $("downBanner").classList.add("show"); }
+    }
+  }
+  $("retry").onclick = refresh;
+  $("saveToken").onclick = () => { token = $("token").value.trim(); store.set("rend.token", token); refresh(); };
+
+  function addMsg(log, who, text) {
+    const empty = log.querySelector(".empty"); if (empty) empty.remove();
+    const m = document.createElement("div"); m.className = "msg " + (who === "You" ? "you" : "ai");
+    const w = document.createElement("div"); w.className = "who"; w.textContent = who;
+    const b = document.createElement("div"); b.textContent = text;
+    const meta = document.createElement("div"); meta.className = "meta";
+    m.append(w, b, meta); log.append(m); log.scrollTop = log.scrollHeight; return {body: b, meta};
+  }
+
+  async function send(promptEl, log, button) {
+    const text = promptEl.value.trim(); if (!text) return;
+    promptEl.value = ""; button.disabled = true;
+    addMsg(log, "You", text);
+    const out = addMsg(log, "Rend", "");
+    out.meta.textContent = "Waiting for a memory envelope…";
+    const t0 = performance.now();
+    try {
+      const r = await fetch("/v1/chat/completions", {method: "POST", headers: headers(), body: JSON.stringify({model: "auto", stream: true, max_tokens: Number($("maxTok").value), messages: [{role: "user", content: text}]})});
+      if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error((e.error && e.error.message) || ("HTTP " + r.status)); }
+      const node = r.headers.get("X-Rend-Node");
+      const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = ""; let first = true;
+      for (;;) {
+        const {value, done} = await reader.read(); if (done) break;
+        buf += dec.decode(value, {stream: true});
+        let i; while ((i = buf.indexOf("\n\n")) >= 0) {
+          const line = buf.slice(0, i).replace(/^data: /, ""); buf = buf.slice(i + 2);
+          if (line === "[DONE]") continue;
+          const ev = JSON.parse(line);
+          if (ev.error) throw new Error(ev.error.message);
+          const ch = ev.choices && ev.choices[0];
+          if (ch && ch.delta && ch.delta.content) { if (first) { out.meta.textContent = "Streaming from " + (node || "node") + "…"; first = false; } out.body.textContent += ch.delta.content; log.scrollTop = log.scrollHeight; }
+          if (ev.rend) out.meta.textContent = `${node || ev.rend.node} · ${ev.usage.completion_tokens} tokens · ${fmtNum(ev.rend.completion_tokens_per_s, 2)} tok/s · job peak ${fmtBytes(ev.rend.owner_peak_bytes)} of ${fmtBytes(ev.rend.envelope_bytes)} envelope · queued ${ev.rend.queue_ms} ms`;
+        }
+      }
+    } catch (e) {
+      out.meta.textContent = "Not completed: " + e.message + ". Nothing was overcommitted; try again when capacity frees.";
+    } finally { button.disabled = false; promptEl.focus(); refresh(); }
+  }
+  const wire = (p, l, b) => { $(b).onclick = () => send($(p), $(l), $(b)); $(p).addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send($(p), $(l), $(b)); } }); };
+  wire("prompt", "log", "send"); wire("fprompt", "flog", "fsend");
+  refresh(); setInterval(refresh, 1500);
+})();
+</script>
+</body>
+</html>

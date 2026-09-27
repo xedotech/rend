@@ -213,37 +213,7 @@ impl RendApp {
             self.notice = format!("Invalid GGUF header: {error}");
             return;
         }
-        let engine = std::env::var("REND_LLAMA_CLI")
-            .map(PathBuf::from)
-            .ok()
-            .or_else(|| {
-                #[cfg(windows)]
-                {
-                    let installed = engine_download::installed_exe();
-                    engine_download::is_installed().then_some(installed)
-                }
-                #[cfg(not(windows))]
-                {
-                    None
-                }
-            })
-            .or_else(|| {
-                #[cfg(windows)]
-                {
-                    std::env::current_exe().ok()?.parent().and_then(|p| {
-                        [
-                            p.join("sidecar/llama-completion.exe"),
-                            p.join("sidecar/llama-cli.exe"),
-                        ]
-                        .into_iter()
-                        .find(|candidate| candidate.is_file())
-                    })
-                }
-                #[cfg(not(windows))]
-                {
-                    None
-                }
-            });
+        let engine = external_engine();
         let input = self.prompt.trim().to_owned();
         if input.is_empty() {
             return;
@@ -971,6 +941,31 @@ impl eframe::App for RendApp {
                     });
                 });
         }
+    }
+}
+
+/// Locates an optional external llama.cpp-compatible engine: the
+/// `REND_LLAMA_CLI` override, then (Windows) the verified install or sidecar.
+fn external_engine() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("REND_LLAMA_CLI") {
+        return Some(PathBuf::from(path));
+    }
+    #[cfg(windows)]
+    {
+        if engine_download::is_installed() {
+            return Some(engine_download::installed_exe());
+        }
+        let parent = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        [
+            parent.join("sidecar/llama-completion.exe"),
+            parent.join("sidecar/llama-cli.exe"),
+        ]
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        None
     }
 }
 

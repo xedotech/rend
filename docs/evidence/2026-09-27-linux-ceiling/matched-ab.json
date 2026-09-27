@@ -1,0 +1,1252 @@
+{
+ "experiment": "linux matched ceiling A/B",
+ "date": "2026-09-27",
+ "host": {
+  "kernel": "6.18.44-fc-v37",
+  "machine": "x86_64",
+  "cpus": 4,
+  "python": "3.11.15"
+ },
+ "model": "qwen2.5-0.5b-instruct-q3_k_m.gguf",
+ "model_bytes": 432041824,
+ "prompt": "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n",
+ "tokens": 12,
+ "reference_output": "Hello! How can I assist you today?",
+ "method": "rend perf-launch --cap-mib (kernel cgroup memory limit incl. page cache); drop_caches before each run",
+ "summary": {
+  "llama.cpp@4096": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    705105920,
+    704831488,
+    704798720
+   ],
+   "elapsed": [
+    2.421,
+    1.549,
+    1.791
+   ]
+  },
+  "rend@4096": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    381530112,
+    381534208,
+    381583360
+   ],
+   "elapsed": [
+    7.297,
+    7.476,
+    7.029
+   ]
+  },
+  "llama.cpp@512": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    536870912,
+    536870912,
+    536870912
+   ],
+   "elapsed": [
+    2.084,
+    2.096,
+    2.382
+   ]
+  },
+  "rend@512": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    381566976,
+    381636608,
+    381595648
+   ],
+   "elapsed": [
+    6.797,
+    7.198,
+    6.818
+   ]
+  },
+  "llama.cpp@256": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    268435456,
+    268435456,
+    268435456
+   ],
+   "elapsed": [
+    18.922,
+    18.935,
+    21.387
+   ]
+  },
+  "rend@256": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    268435456,
+    268435456,
+    268435456
+   ],
+   "elapsed": [
+    9.51,
+    8.683,
+    9.316
+   ]
+  },
+  "llama.cpp@128": {
+   "runs": 3,
+   "completed": 0,
+   "peaks": [],
+   "elapsed": []
+  },
+  "rend@128": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    134217728,
+    134217728,
+    134217728
+   ],
+   "elapsed": [
+    9.391,
+    9.006,
+    9.667
+   ]
+  },
+  "llama.cpp@64": {
+   "runs": 3,
+   "completed": 0,
+   "peaks": [],
+   "elapsed": []
+  },
+  "rend@64": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    67108864,
+    67108864,
+    67108864
+   ],
+   "elapsed": [
+    10.558,
+    10.381,
+    10.358
+   ]
+  },
+  "llama.cpp@32": {
+   "runs": 3,
+   "completed": 0,
+   "peaks": [],
+   "elapsed": []
+  },
+  "rend@32": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    33554432,
+    33554432,
+    33554432
+   ],
+   "elapsed": [
+    11.7,
+    12.43,
+    11.474
+   ]
+  },
+  "llama.cpp@16": {
+   "runs": 3,
+   "completed": 0,
+   "peaks": [],
+   "elapsed": []
+  },
+  "rend@16": {
+   "runs": 3,
+   "completed": 3,
+   "peaks": [
+    16777216,
+    16777216,
+    16777216
+   ],
+   "elapsed": [
+    13.974,
+    14.702,
+    14.357
+   ]
+  },
+  "llama.cpp@8": {
+   "runs": 3,
+   "completed": 0,
+   "peaks": [],
+   "elapsed": []
+  },
+  "rend@8": {
+   "runs": 3,
+   "completed": 0,
+   "peaks": [],
+   "elapsed": []
+  }
+ },
+ "runs": [
+  {
+   "wall_s": 2.434,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 4294967296,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 2.421,
+    "peak_charged_bytes": 705105920,
+    "peak_rss_bytes": 687009792,
+    "limit_hit": false
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 4096,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 1.559,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 4294967296,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 1.549,
+    "peak_charged_bytes": 704831488,
+    "peak_rss_bytes": 687431680,
+    "limit_hit": false
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 4096,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 1.801,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 4294967296,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 1.791,
+    "peak_charged_bytes": 704798720,
+    "peak_rss_bytes": 687194112,
+    "limit_hit": false
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 4096,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 7.307,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 4294967296,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 7.297,
+    "peak_charged_bytes": 381530112,
+    "peak_rss_bytes": 12169216,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 4096,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 7.487,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 4294967296,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 7.476,
+    "peak_charged_bytes": 381534208,
+    "peak_rss_bytes": 12292096,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 4096,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 7.042,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 4294967296,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 7.029,
+    "peak_charged_bytes": 381583360,
+    "peak_rss_bytes": 12230656,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 4096,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 2.095,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 536870912,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 2.084,
+    "peak_charged_bytes": 536870912,
+    "peak_rss_bytes": 537382912,
+    "limit_hit": false
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 512,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 2.107,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 536870912,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 2.096,
+    "peak_charged_bytes": 536870912,
+    "peak_rss_bytes": 537309184,
+    "limit_hit": false
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 512,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 2.391,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 536870912,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 2.382,
+    "peak_charged_bytes": 536870912,
+    "peak_rss_bytes": 537653248,
+    "limit_hit": false
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 512,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 6.807,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 536870912,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 6.797,
+    "peak_charged_bytes": 381566976,
+    "peak_rss_bytes": 12316672,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 512,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 7.21,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 536870912,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 7.198,
+    "peak_charged_bytes": 381636608,
+    "peak_rss_bytes": 12242944,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 512,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 6.828,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 536870912,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 6.818,
+    "peak_charged_bytes": 381595648,
+    "peak_rss_bytes": 12251136,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 512,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 18.932,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 268435456,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 18.922,
+    "peak_charged_bytes": 268435456,
+    "peak_rss_bytes": 269500416,
+    "limit_hit": false
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 256,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 18.949,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 268435456,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 18.935,
+    "peak_charged_bytes": 268435456,
+    "peak_rss_bytes": 269520896,
+    "limit_hit": false
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 256,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 21.399,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 268435456,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 21.387,
+    "peak_charged_bytes": 268435456,
+    "peak_rss_bytes": 269520896,
+    "limit_hit": false
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 256,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 9.52,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 268435456,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 9.51,
+    "peak_charged_bytes": 268435456,
+    "peak_rss_bytes": 12288000,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 256,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 8.696,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 268435456,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 8.683,
+    "peak_charged_bytes": 268435456,
+    "peak_rss_bytes": 12288000,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 256,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 9.327,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 268435456,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 9.316,
+    "peak_charged_bytes": 268435456,
+    "peak_rss_bytes": 12296192,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 256,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 2.039,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 134217728,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 2.029,
+    "peak_charged_bytes": 134217728,
+    "peak_rss_bytes": 135823360,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 128,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 1.558,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 134217728,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 1.547,
+    "peak_charged_bytes": 134217728,
+    "peak_rss_bytes": 135708672,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 128,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 29.847,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 134217728,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 29.823,
+    "peak_charged_bytes": 134217728,
+    "peak_rss_bytes": 135905280,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 128,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 9.404,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 134217728,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 9.391,
+    "peak_charged_bytes": 134217728,
+    "peak_rss_bytes": 12283904,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 128,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 9.016,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 134217728,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 9.006,
+    "peak_charged_bytes": 134217728,
+    "peak_rss_bytes": 12234752,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 128,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 9.679,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 134217728,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 9.667,
+    "peak_charged_bytes": 134217728,
+    "peak_rss_bytes": 12324864,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 128,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 12.902,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 67108864,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 12.89,
+    "peak_charged_bytes": 67108864,
+    "peak_rss_bytes": 68771840,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 64,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 37.845,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 67108864,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 37.834,
+    "peak_charged_bytes": 67108864,
+    "peak_rss_bytes": 66519040,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 64,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 11.279,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 67108864,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 11.266,
+    "peak_charged_bytes": 67108864,
+    "peak_rss_bytes": 66191360,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 64,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 10.626,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 67108864,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 10.558,
+    "peak_charged_bytes": 67108864,
+    "peak_rss_bytes": 12324864,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 64,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 10.391,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 67108864,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 10.381,
+    "peak_charged_bytes": 67108864,
+    "peak_rss_bytes": 12288000,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 64,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 10.374,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 67108864,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 10.358,
+    "peak_charged_bytes": 67108864,
+    "peak_rss_bytes": 12234752,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 64,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 1.047,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 33554432,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 1.035,
+    "peak_charged_bytes": 33554432,
+    "peak_rss_bytes": 35962880,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 32,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 1.025,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 33554432,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 1.015,
+    "peak_charged_bytes": 33554432,
+    "peak_rss_bytes": 36044800,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 32,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 1.041,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 33554432,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 1.03,
+    "peak_charged_bytes": 33554432,
+    "peak_rss_bytes": 35856384,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 32,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 11.711,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 33554432,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 11.7,
+    "peak_charged_bytes": 33554432,
+    "peak_rss_bytes": 12226560,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 32,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 12.44,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 33554432,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 12.43,
+    "peak_charged_bytes": 33554432,
+    "peak_rss_bytes": 12242944,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 32,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 11.488,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 33554432,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 11.474,
+    "peak_charged_bytes": 33554432,
+    "peak_rss_bytes": 12238848,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 32,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 0.212,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 16777216,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 0.201,
+    "peak_charged_bytes": 16777216,
+    "peak_rss_bytes": 18935808,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 16,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 0.243,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 16777216,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 0.232,
+    "peak_charged_bytes": 16777216,
+    "peak_rss_bytes": 19189760,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 16,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 0.225,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 16777216,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 0.214,
+    "peak_charged_bytes": 16777216,
+    "peak_rss_bytes": 19197952,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 16,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 13.984,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 16777216,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 13.974,
+    "peak_charged_bytes": 16777216,
+    "peak_rss_bytes": 12185600,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 16,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 14.713,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 16777216,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 14.702,
+    "peak_charged_bytes": 16777216,
+    "peak_rss_bytes": 12333056,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 16,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 14.367,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 16777216,
+    "exit_code": 0,
+    "signal": null,
+    "elapsed_s": 14.357,
+    "peak_charged_bytes": 16777216,
+    "peak_rss_bytes": 12267520,
+    "limit_hit": false
+   },
+   "engine": "rend",
+   "cap_mib": 16,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": true,
+   "output": "Hello! How can I assist you today?",
+   "matches_reference": true
+  },
+  {
+   "wall_s": 6.001,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 8388608,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 5.988,
+    "peak_charged_bytes": 8388608,
+    "peak_rss_bytes": 9834496,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 8,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 2.463,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 8388608,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 2.45,
+    "peak_charged_bytes": 8388608,
+    "peak_rss_bytes": 9793536,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 8,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 7.408,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 8388608,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 7.392,
+    "peak_charged_bytes": 8388608,
+    "peak_rss_bytes": 9740288,
+    "limit_hit": true
+   },
+   "engine": "llama.cpp",
+   "cap_mib": 8,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 0.723,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 8388608,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 0.712,
+    "peak_charged_bytes": 8388608,
+    "peak_rss_bytes": 11837440,
+    "limit_hit": true
+   },
+   "engine": "rend",
+   "cap_mib": 8,
+   "repeat": 0,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 0.636,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 8388608,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 0.623,
+    "peak_charged_bytes": 8388608,
+    "peak_rss_bytes": 11952128,
+    "limit_hit": true
+   },
+   "engine": "rend",
+   "cap_mib": 8,
+   "repeat": 1,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  },
+  {
+   "wall_s": 0.831,
+   "ceiling": {
+    "mechanism": "linux-cgroup-v1",
+    "enforced": true,
+    "limits": "resident memory including page cache charged to the workload; swap disallowed where accounted",
+    "limit_bytes": 8388608,
+    "exit_code": null,
+    "signal": 9,
+    "elapsed_s": 0.82,
+    "peak_charged_bytes": 8388608,
+    "peak_rss_bytes": 12025856,
+    "limit_hit": true
+   },
+   "engine": "rend",
+   "cap_mib": 8,
+   "repeat": 2,
+   "cache_dropped": true,
+   "completed": false,
+   "output": null,
+   "matches_reference": false
+  }
+ ]
+}

@@ -28,11 +28,17 @@ A second scripted external-engine run measured a 613,978,112-byte child peak and
 
 **2026-09-25 matched decode A/B (first residency A/B):** identical greedy task — same 432 MB Qwen model, same machine, same prompt, same tokens. Pinned llama.cpp b11160: kernel peak commit **618,790,912 B** (`Hello`) / 618,512,384 B (`1+1=`), ~34 ms/token. Rend row-window decoder under a 2 MiB Job Object cap: kernel peak commit **1,851,392 B**, output byte-identical (` SMARTS, I`), ~4.2 s/token. **~334× less committed memory for identical output**, at ~124× slower scalar emulation — memory is the win, speed is the honest cost. Caveats: commit ≠ resident set; engine peak includes model pages and compute buffers; single runs. Full record: `evidence/2026-09-25-enforced-ceiling/enforced-ceiling.json` (`matched_ab`).
 
+**2026-09-27 Linux kernel-ceiling A/B (cold cache):** same Qwen2.5-0.5B Q3_K_M file, ChatML `Hello` prompt, greedy, 12 tokens. `drop_caches` ran before every run, and the cgroup v1 cap counts resident memory **and page cache**; 3 repeats per cell. llama.cpp (vendored in llama-cpp-python 0.3.35, default mmap) completed at 4096, 512 and 256 MiB (thrashing at 256: 18.9–21.4 s) and failed at 128 MiB or below. Rend completed every cap from 4096 down to **16 MiB** (7.0–14.7 s) and failed at 8 MiB. All completed outputs were identical. Unconstrained, llama.cpp is about 4× faster (1.5–2.4 s vs 7.0–7.5 s). Single VM. See [LINUX_CEILING_VERIFICATION.md](LINUX_CEILING_VERIFICATION.md) and `evidence/2026-09-27-linux-ceiling/matched-ab.json`.
+
+**2026-09-27 fleet on one VM:** three `rend serve --cap-mib 64` nodes plus `rend fleet`. Six concurrent chats all completed. Node live Proof was GREEN, CM 6.44 (432 MB model / 64 MiB kernel-charged peak including page cache), WAI 1.79 (completion tokens/s × mean active jobs / peak GiB). A 20-request overload completed 15 and rejected 5 explicitly, with no OOM or failed job. About 1 aggregate completion token/s is CPU-bound on 4 threads. This is not multi-host evidence. See [SCALE_OUT.md](SCALE_OUT.md).
+
 | Metric | Current value | Method | Shareable claim |
 | --- | --- | --- | --- |
 | DRAM CM | 3.000× GREEN on a 3 MiB synthetic fixture / 1 MiB window | Structural file scan; denominator is worker-owned peak window | Arithmetic and bounded IO only; no model-fit claim |
+| Live DRAM CM (node) | **6.44× GREEN** (432,041,824-byte model / 67,108,864-byte kernel-charged peak) | `rend serve --cap-mib 64`, completed decode jobs, cgroup v1 peak including page cache | One VM, 0.5B model, greedy; not a speed claim |
+| Enforced decode floor | Rend 16 MiB vs llama.cpp 256 MiB (identical output) | Cold-cache cgroup cap A/B, 3 repeats | One VM; llama.cpp about 4× faster when unconstrained |
 | VRAM CM | UNSUPPORTED | No GPU backend | No |
-| WAI | Null | Requires declared work units/time/concurrency | No |
+| WAI | Structural: null. Live node: 1.79 | completion tokens/s × mean active jobs / kernel-peak GiB | Units attached; one VM |
 | Expert hot set | Unit test passed: 3 tiny files, 2 hot under 8-byte ceiling | Real disk files, bounded cache | No decode claim |
 | GenPerf A/B | Initial 0.931×; synced repeat 1.013× (OFF 0.1444 s; ON 0.1425 s) | 64 MiB random file, 6 alternating independent-reader pairs, DONTNEED hint; repeat added fsync, Linux overlay FS | **No reliable gain**; no CAD/photo claim |
 | Silent Boost A/B | Instrumented exact-file repeat **1.027×** (OFF 0.1666 s; ON 0.1622 s); earlier exact-file repeat 0.855× | 64 MiB file, 6 alternating independent-reader pairs, opt-in daemon; ON status confirmed it advised the exact watched file | **No reliable gain** on this VM; trial spread exceeds difference |

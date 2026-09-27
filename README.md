@@ -1,6 +1,6 @@
 # Rend
 
-**The target product is a semantic residency / scale-in platform for existing 8–16 GiB PCs.** It must run real local workloads under a hard, material-aware DRAM/VRAM ceiling, improve useful capacity and comfort when measured, and prove results per memory plane. The intended result includes real out-of-core GGUF inference, live expert/KV decisions, honest IO optimization, a five-view desktop app, and installable Linux/Windows builds. Its founder's goal is more ambitious than what happens to be in this repository today.
+**The target product is a semantic residency / scale-in platform for Linux, Windows and macOS: from 8–16 GiB PCs through workstations to rack and data-center nodes.** It must run real local workloads under a hard, material-aware DRAM/VRAM ceiling, improve useful capacity and comfort when measured, and prove results per memory plane. The intended result includes real out-of-core GGUF inference, live expert/KV decisions, honest IO optimization, a five-view desktop app, and installable Linux/Windows builds. Its founder's goal is more ambitious than what happens to be in this repository today.
 
 The founder has expanded that goal: an ordinary user with a lagging laptop should get a guided diagnosis and a **measured, task-specific** improvement where possible, while the strategic focus remains workstation and AI-lab scale. That includes CPU contention, runtime scheduling, storage, GPU pressure and thermal behavior, with no universal speed/temperature guarantee. The [runtime blueprint](docs/REND_RUNTIME_BLUEPRINT.md) defines these mechanisms, boundaries, experiments and priority relative to the original SCF work.
 
@@ -8,12 +8,22 @@ The founder has expanded that goal: an ordinary user with a lagging laptop shoul
 
 This tree is **an early prototype, not a shippable accelerator**. It measures an explicit worker-owned memory window and offers Linux advisory IO warming. It does not increase physical RAM, establish inference acceleration, or include a GPU backend. In this build environment, GenPerf and Silent Boost produced no reliable IO gain. A structural CM from a file scan cannot justify the canonical “roughly double effective compute scale” ambition.
 
+## New in the 2026-09-27 reconstruction
+
+- **Hard ceilings on every OS** (`rend_core::ceiling`): Linux cgroup v2/v1 (resident memory **including page cache**) or `RLIMIT_DATA`; Windows Job Object commit cap; macOS is measure-only. On Linux, the Rend decoder produced output identical to llama.cpp under a **16 MiB** cold-cache kernel cap. llama.cpp needed **256 MiB** and failed at 128 MiB or below. llama.cpp is about 4× faster when memory is plentiful. See [Linux ceiling A/B](docs/LINUX_CEILING_VERIFICATION.md).
+- **Racks and data centers:** `rend serve` (a node with calibrated per-job memory envelopes, a bounded queue, explicit rejections, an OpenAI-compatible API, Prometheus metrics and a web console) and `rend fleet` (headroom-aware routing and failover across nodes that join or are pinned). Three kernel-capped nodes on one VM showed live Proof **GREEN, CM 6.4**, and rejected overload explicitly. See [scale-out](docs/SCALE_OUT.md). There is no multi-host evidence yet.
+- `rend doctor` reports OS, memory tier (edge / workstation / server) and the hard-ceiling mechanism this host provides.
+
 ## Build (GUI requires Rust 1.95+; core/CLI require 1.91+)
 
 ```sh
 cargo test --workspace
 cargo run -p rend-cli -- proof capacity --plane both --input /path/to/local.gguf --budget-gib 0.0625 --json
 cargo run -p rend-cli -- ai --model /path/to/local.gguf --prompt 'Hello' --stream
+cargo run -p rend-cli -- ai --engine rend --model /path/to/qwen2.5.gguf --prompt 'Hello'
+cargo run -p rend-cli -- serve --model /path/to/qwen2.5.gguf --cap-mib 64   # node + console on :8710
+cargo run -p rend-cli -- fleet --node http://127.0.0.1:8710                # fleet + console on :8700
+cargo run -p rend-cli -- doctor
 cargo run -p rend-app
 ./scripts/product-smoke.sh
 ```
@@ -26,7 +36,8 @@ On Windows, Settings can fetch a pinned llama.cpp CPU engine on demand; the GUI'
 
 ## Source layout
 
-- `rend-core`: atomic budget, file and expert windows, KV spill, pacing, Proof, Linux advisory Boost and GenPerf.
+- `rend-core`: atomic budget, kernel ceilings (`ceiling`), host memory and tiers (`sysmem`), file and expert windows, KV spill, GGUF index, BPE tokenizer and row-window Qwen2 decoder, pacing, Proof, Linux advisory Boost and GenPerf.
+- `rend-serve`: node server, fleet coordinator, HTTP/SSE, Prometheus metrics and the embedded web console.
 - `rend-cli`: explicit commands and guarded claims.
 - `rend-app`: five-view egui desktop source with local model download, engine streaming, Proof and settings.
 - `scripts`: source smoke, independent reader A/B and guarded packages.

@@ -1,0 +1,160 @@
+# HELP rend_fleet_nodes Fleet members by health.
+# TYPE rend_fleet_nodes gauge
+rend_fleet_nodes{state="up"} 3
+rend_fleet_nodes{state="down"} 0
+# HELP rend_fleet_routed_total Requests placed on a node.
+# TYPE rend_fleet_routed_total counter
+rend_fleet_routed_total 4
+# HELP rend_fleet_unplaced_total Requests no node could admit.
+# TYPE rend_fleet_unplaced_total counter
+rend_fleet_unplaced_total 0
+# HELP rend_fleet_limit_bytes Sum of node ceilings (healthy nodes).
+# TYPE rend_fleet_limit_bytes gauge
+rend_fleet_limit_bytes 150994944
+# HELP rend_fleet_free_bytes Sum of free envelope bytes (healthy nodes).
+# TYPE rend_fleet_free_bytes gauge
+rend_fleet_free_bytes 150994944
+# HELP rend_ceiling_limit_bytes Node DRAM admission ceiling.
+# TYPE rend_ceiling_limit_bytes gauge
+rend_ceiling_limit_bytes{node="rack1-n2"} 50331648
+# HELP rend_ceiling_reserved_bytes Bytes reserved by admitted job envelopes.
+# TYPE rend_ceiling_reserved_bytes gauge
+rend_ceiling_reserved_bytes{node="rack1-n2"} 0
+# HELP rend_ceiling_reserved_peak_bytes Peak reserved envelope bytes.
+# TYPE rend_ceiling_reserved_peak_bytes gauge
+rend_ceiling_reserved_peak_bytes{node="rack1-n2"} 2375148
+# HELP rend_kernel_charged_bytes Kernel-charged memory of the node's ceiling (incl. page cache).
+# TYPE rend_kernel_charged_bytes gauge
+rend_kernel_charged_bytes{node="rack1-n2"} 66916352
+# HELP rend_kernel_limit_bytes Kernel-enforced memory limit.
+# TYPE rend_kernel_limit_bytes gauge
+rend_kernel_limit_bytes{node="rack1-n2"} 67108864
+# HELP rend_process_rss_bytes Process resident set.
+# TYPE rend_process_rss_bytes gauge
+rend_process_rss_bytes{node="rack1-n2"} 12218368
+# HELP rend_process_peak_rss_bytes Process peak resident set.
+# TYPE rend_process_peak_rss_bytes gauge
+rend_process_peak_rss_bytes{node="rack1-n2"} 12218368
+# HELP rend_jobs_active Decode jobs running.
+# TYPE rend_jobs_active gauge
+rend_jobs_active{node="rack1-n2"} 0
+# HELP rend_jobs_queued Jobs waiting for an envelope.
+# TYPE rend_jobs_queued gauge
+rend_jobs_queued{node="rack1-n2"} 0
+# HELP rend_requests_total Requests by outcome.
+# TYPE rend_requests_total counter
+rend_requests_total{node="rack1-n2",outcome="cancelled"} 0
+rend_requests_total{node="rack1-n2",outcome="completed"} 3
+rend_requests_total{node="rack1-n2",outcome="failed"} 0
+rend_requests_total{node="rack1-n2",outcome="rejected_queue_full"} 0
+rend_requests_total{node="rack1-n2",outcome="rejected_timeout"} 0
+rend_requests_total{node="rack1-n2",outcome="rejected_too_large"} 0
+# HELP rend_tokens_total Tokens processed.
+# TYPE rend_tokens_total counter
+rend_tokens_total{node="rack1-n2",kind="prompt"} 44
+rend_tokens_total{node="rack1-n2",kind="completion"} 22
+# HELP rend_completion_tokens_per_busy_second Completion tokens per busy second.
+# TYPE rend_completion_tokens_per_busy_second gauge
+rend_completion_tokens_per_busy_second{node="rack1-n2"} 0.5750936321973801
+# HELP rend_proof_cm Live CM: model bytes / physical peak (see proof.peak_basis).
+# TYPE rend_proof_cm gauge
+rend_proof_cm{node="rack1-n2"} 6.437924861907959
+# HELP rend_proof_wai WAI: completion tokens/s x mean active jobs / peak GiB.
+# TYPE rend_proof_wai gauge
+rend_proof_wai{node="rack1-n2"} 3.1331486311034515
+# HELP rend_ceiling_limit_bytes Node DRAM admission ceiling.
+# TYPE rend_ceiling_limit_bytes gauge
+rend_ceiling_limit_bytes{node="rack1-n3"} 50331648
+# HELP rend_ceiling_reserved_bytes Bytes reserved by admitted job envelopes.
+# TYPE rend_ceiling_reserved_bytes gauge
+rend_ceiling_reserved_bytes{node="rack1-n3"} 0
+# HELP rend_ceiling_reserved_peak_bytes Peak reserved envelope bytes.
+# TYPE rend_ceiling_reserved_peak_bytes gauge
+rend_ceiling_reserved_peak_bytes{node="rack1-n3"} 1736172
+# HELP rend_kernel_charged_bytes Kernel-charged memory of the node's ceiling (incl. page cache).
+# TYPE rend_kernel_charged_bytes gauge
+rend_kernel_charged_bytes{node="rack1-n3"} 66490368
+# HELP rend_kernel_limit_bytes Kernel-enforced memory limit.
+# TYPE rend_kernel_limit_bytes gauge
+rend_kernel_limit_bytes{node="rack1-n3"} 67108864
+# HELP rend_process_rss_bytes Process resident set.
+# TYPE rend_process_rss_bytes gauge
+rend_process_rss_bytes{node="rack1-n3"} 10977280
+# HELP rend_process_peak_rss_bytes Process peak resident set.
+# TYPE rend_process_peak_rss_bytes gauge
+rend_process_peak_rss_bytes{node="rack1-n3"} 11317248
+# HELP rend_jobs_active Decode jobs running.
+# TYPE rend_jobs_active gauge
+rend_jobs_active{node="rack1-n3"} 0
+# HELP rend_jobs_queued Jobs waiting for an envelope.
+# TYPE rend_jobs_queued gauge
+rend_jobs_queued{node="rack1-n3"} 0
+# HELP rend_requests_total Requests by outcome.
+# TYPE rend_requests_total counter
+rend_requests_total{node="rack1-n3",outcome="cancelled"} 0
+rend_requests_total{node="rack1-n3",outcome="completed"} 1
+rend_requests_total{node="rack1-n3",outcome="failed"} 0
+rend_requests_total{node="rack1-n3",outcome="rejected_queue_full"} 0
+rend_requests_total{node="rack1-n3",outcome="rejected_timeout"} 0
+rend_requests_total{node="rack1-n3",outcome="rejected_too_large"} 0
+# HELP rend_tokens_total Tokens processed.
+# TYPE rend_tokens_total counter
+rend_tokens_total{node="rack1-n3",kind="prompt"} 15
+rend_tokens_total{node="rack1-n3",kind="completion"} 7
+# HELP rend_completion_tokens_per_busy_second Completion tokens per busy second.
+# TYPE rend_completion_tokens_per_busy_second gauge
+rend_completion_tokens_per_busy_second{node="rack1-n3"} 0.3659334942661548
+# HELP rend_proof_cm Live CM: model bytes / physical peak (see proof.peak_basis).
+# TYPE rend_proof_cm gauge
+rend_proof_cm{node="rack1-n3"} 6.437924861907959
+# HELP rend_proof_wai WAI: completion tokens/s x mean active jobs / peak GiB.
+# TYPE rend_proof_wai gauge
+rend_proof_wai{node="rack1-n3"} 0.4987312649592423
+# HELP rend_ceiling_limit_bytes Node DRAM admission ceiling.
+# TYPE rend_ceiling_limit_bytes gauge
+rend_ceiling_limit_bytes{node="rack1-n1"} 50331648
+# HELP rend_ceiling_reserved_bytes Bytes reserved by admitted job envelopes.
+# TYPE rend_ceiling_reserved_bytes gauge
+rend_ceiling_reserved_bytes{node="rack1-n1"} 0
+# HELP rend_ceiling_reserved_peak_bytes Peak reserved envelope bytes.
+# TYPE rend_ceiling_reserved_peak_bytes gauge
+rend_ceiling_reserved_peak_bytes{node="rack1-n1"} 1662444
+# HELP rend_kernel_charged_bytes Kernel-charged memory of the node's ceiling (incl. page cache).
+# TYPE rend_kernel_charged_bytes gauge
+rend_kernel_charged_bytes{node="rack1-n1"} 66375680
+# HELP rend_kernel_limit_bytes Kernel-enforced memory limit.
+# TYPE rend_kernel_limit_bytes gauge
+rend_kernel_limit_bytes{node="rack1-n1"} 67108864
+# HELP rend_process_rss_bytes Process resident set.
+# TYPE rend_process_rss_bytes gauge
+rend_process_rss_bytes{node="rack1-n1"} 10985472
+# HELP rend_process_peak_rss_bytes Process peak resident set.
+# TYPE rend_process_peak_rss_bytes gauge
+rend_process_peak_rss_bytes{node="rack1-n1"} 11313152
+# HELP rend_jobs_active Decode jobs running.
+# TYPE rend_jobs_active gauge
+rend_jobs_active{node="rack1-n1"} 0
+# HELP rend_jobs_queued Jobs waiting for an envelope.
+# TYPE rend_jobs_queued gauge
+rend_jobs_queued{node="rack1-n1"} 0
+# HELP rend_requests_total Requests by outcome.
+# TYPE rend_requests_total counter
+rend_requests_total{node="rack1-n1",outcome="cancelled"} 0
+rend_requests_total{node="rack1-n1",outcome="completed"} 1
+rend_requests_total{node="rack1-n1",outcome="failed"} 0
+rend_requests_total{node="rack1-n1",outcome="rejected_queue_full"} 0
+rend_requests_total{node="rack1-n1",outcome="rejected_timeout"} 0
+rend_requests_total{node="rack1-n1",outcome="rejected_too_large"} 0
+# HELP rend_tokens_total Tokens processed.
+# TYPE rend_tokens_total counter
+rend_tokens_total{node="rack1-n1",kind="prompt"} 9
+rend_tokens_total{node="rack1-n1",kind="completion"} 9
+# HELP rend_completion_tokens_per_busy_second Completion tokens per busy second.
+# TYPE rend_completion_tokens_per_busy_second gauge
+rend_completion_tokens_per_busy_second{node="rack1-n1"} 0.5506818230402224
+# HELP rend_proof_cm Live CM: model bytes / physical peak (see proof.peak_basis).
+# TYPE rend_proof_cm gauge
+rend_proof_cm{node="rack1-n1"} 6.437924861907959
+# HELP rend_proof_wai WAI: completion tokens/s x mean active jobs / peak GiB.
+# TYPE rend_proof_wai gauge
+rend_proof_wai{node="rack1-n1"} 0.5492004283737961

@@ -1,7 +1,7 @@
 use rend_core::budget::{BudgetTracker, MemoryPlane};
 use rend_core::{
-    cool_scheduler::CoolScheduler, genperf, gguf_bpe::GgufBpe, gguf_index, license, models, paths,
-    proof, quant_window, qwen_window, silent_boost,
+    ceiling, cool_scheduler::CoolScheduler, genperf, gguf_bpe::GgufBpe, gguf_index, license,
+    models, paths, proof, quant_window, qwen_window, silent_boost,
 };
 use std::env;
 use std::fs;
@@ -11,12 +11,11 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+mod scale;
 #[cfg(feature = "tensor-probe")]
 mod tensor_probe;
 #[cfg(feature = "tensor-probe")]
 mod tokenizer_probe;
-#[cfg(windows)]
-mod winjob;
 
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
@@ -52,6 +51,9 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("perf-launch") => perf_launch(&args[1..]),
         Some("silent-boost") => boost(&args[1..]),
         Some("license") => license_cmd(&args[1..]),
+        Some("serve") => scale::serve(&args[1..]),
+        Some("fleet") => scale::fleet(&args[1..]),
+        Some("doctor") => scale::doctor(&args[1..]),
         Some("product-smoke") => {
             println!("Run scripts/product-smoke.sh to exercise the test suite and CLI gates.");
             Ok(())
@@ -416,31 +418,28 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
             return Err("--cap-mib must be positive, finite and at most 1 TiB".into());
         }
         let limit_bytes = (cap_mib * 1024.0 * 1024.0) as u64;
-        #[cfg(windows)]
-        {
-            let mut cmd = winjob::quote_arg(command);
-            for a in rest {
-                cmd.push(' ');
-                cmd.push_str(&winjob::quote_arg(a));
-            }
-            let run = winjob::run_capped(&cmd, limit_bytes)?;
-            eprintln!(
-                "rend perf-launch: kernel peak committed {} bytes under {}-byte Job Object commit cap; elapsed {:.3}s",
-                run.peak_process_memory_used, limit_bytes, run.elapsed_s
-            );
-            if run.exit_code == 0 {
-                return Ok(());
-            }
-            return Err(format!(
-                "workload exited {} under the memory cap",
-                run.exit_code
-            ));
+        let run = ceiling::run_capped(
+            &command.into(),
+            &rest.iter().map(Into::into).collect::<Vec<_>>(),
+            limit_bytes,
+            has(pre, "--allow-unenforced"),
+        )?;
+        if has(pre, "--json") {
+            eprintln!("{}", run.json());
+        } else {
+            eprintln!("rend perf-launch: {}", run.summary());
         }
-        #[cfg(not(windows))]
-        {
-            let _ = limit_bytes;
-            return Err("--cap-mib enforcement is implemented on Windows Job Objects only; cgroup enforcement is a separate gate".into());
+        if run.success() {
+            return Ok(());
         }
+        return Err(format!(
+            "workload did not complete under the memory ceiling ({})",
+            match (run.exit_code, run.signal) {
+                (Some(code), _) => format!("exit {code}"),
+                (None, Some(signal)) => format!("signal {signal}"),
+                _ => "unknown status".into(),
+            }
+        ));
     }
     let status = Command::new(command)
         .args(rest)
@@ -573,7 +572,7 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N [--json] [--allow-unenforced]] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n doctor [--json]\n serve --model PATH.gguf [--bind ADDR] [--cap-mib N] [--limit-mib N] [--max-jobs N] [--max-queue N] [--token T] [--join FLEET_URL --advertise URL]\n fleet [--bind ADDR] [--node URL]... [--nodes-file FILE] [--token T] [--node-token T]\n product-smoke");
 }
 #[cfg(test)]
 mod tests {

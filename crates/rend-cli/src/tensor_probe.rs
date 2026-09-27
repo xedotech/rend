@@ -36,28 +36,19 @@ fn enforce_probe(args: &[String]) -> Result<(), String> {
     if child_args.is_empty() {
         return Err("no child command after --".into());
     }
-    #[cfg(not(windows))]
-    {
-        let _ = child_args;
-        return Err("Job Object enforcement is Windows-only in this probe".into());
-    }
-    #[cfg(windows)]
-    {
-        let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-        let mut cmd = crate::winjob::quote_arg(&exe.to_string_lossy());
-        for a in child_args {
-            cmd.push(' ');
-            cmd.push_str(&crate::winjob::quote_arg(a));
-        }
-        let limit_bytes = (limit_mib * 1024.0 * 1024.0) as u64;
-        eprintln!("rend enforce: child `{cmd}` under {limit_bytes}-byte Job Object commit cap");
-        let run = crate::winjob::run_capped(&cmd, limit_bytes)?;
-        println!(
-            "Job-enforced run: exit {} ; kernel peak committed {} bytes ; elapsed {:.3}s ; cap {} bytes. Physical ceiling enforced by Windows Job Object (LIMIT_PROCESS_MEMORY commit cap); nonzero exit means the child exceeded the cap or failed.",
-            run.exit_code, run.peak_process_memory_used, run.elapsed_s, limit_bytes
-        );
-        Ok(())
-    }
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let limit_bytes = (limit_mib * 1024.0 * 1024.0) as u64;
+    let run = rend_core::ceiling::run_capped(
+        &exe.into_os_string(),
+        &child_args.iter().map(Into::into).collect::<Vec<_>>(),
+        limit_bytes,
+        false,
+    )?;
+    println!(
+        "Ceiling-enforced run: {}. Nonzero exit or signal means the child exceeded the ceiling or failed.",
+        run.summary()
+    );
+    Ok(())
 }
 
 pub fn command(args: &[String]) -> Result<(), String> {
