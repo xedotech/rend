@@ -63,6 +63,9 @@ Rend $version for Linux: development preview, not release verified.
   bin/Rend     desktop app (guided setup, chat, proof)
   bin/rend     command line: rend help, rend doctor, rend serve, rend fleet
 
+The desktop app needs OpenGL and X11 or Wayland libraries (Debian/Ubuntu:
+libgl1 libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6); the CLI needs none.
+
 No model is bundled. Download one from the app (Models), or use your own
 Qwen2-architecture GGUF with: rend ai --engine rend --model FILE.gguf
 Rack/data-center nodes: see share/rend/rend-node.service and docs/SCALE_OUT.md.
@@ -90,6 +93,8 @@ Section: utils
 Priority: optional
 Architecture: $debarch
 Installed-Size: $size
+Depends: libc6, libgl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxrandr2, libxi6
+Recommends: libwayland-client0, libwayland-egl1
 Maintainer: Rend project <maintainer@example.invalid>
 Homepage: https://github.com/xedotech/rend
 Description: Local AI under a hard memory ceiling, with proof (preview)

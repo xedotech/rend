@@ -20,6 +20,7 @@ const STD_INPUT_HANDLE: DWORD = -10i32 as DWORD;
 const STD_OUTPUT_HANDLE: DWORD = -11i32 as DWORD;
 const STD_ERROR_HANDLE: DWORD = -12i32 as DWORD;
 const JOB_OBJECT_LIMIT_PROCESS_MEMORY: DWORD = 0x0000_0100;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x0000_2000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
 
 #[repr(C)]
@@ -166,7 +167,9 @@ pub fn run_capped(cmd_line: &str, limit_bytes: u64) -> Result<JobRun, String> {
             return Err(format!("CreateJobObjectW failed: {}", GetLastError()));
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        // Kill-on-close: if the supervising process dies, the workload does too.
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         info.ProcessMemoryLimit = limit_bytes as SIZE_T;
         if SetInformationJobObject(
             job,

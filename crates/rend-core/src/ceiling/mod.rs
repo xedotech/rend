@@ -138,6 +138,27 @@ pub fn self_charge() -> Option<Charge> {
     }
 }
 
+/// Makes a child process exit when its parent does, where the OS allows it
+/// (Linux `PR_SET_PDEATHSIG`). Used for helpers the desktop app launches so
+/// a crashed or killed app never leaves decode jobs or nodes behind.
+pub fn die_with_parent(command: &mut std::process::Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: prctl is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = command;
+}
+
 /// The strongest mechanism this host can apply right now, without side effects.
 pub fn available() -> Mechanism {
     #[cfg(unix)]

@@ -373,6 +373,17 @@ pub fn run_capped(
         }
     }
     let _ = &group;
+    // If the supervising process dies, the capped workload dies with it.
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 
     let start = Instant::now();
     let child = command

@@ -13,6 +13,10 @@ This tree is **an early prototype, not a shippable accelerator**. It measures an
 - **Hard ceilings on every OS** (`rend_core::ceiling`): Linux cgroup v2/v1 (resident memory **including page cache**) or `RLIMIT_DATA`; Windows Job Object commit cap; macOS is measure-only. On Linux, the Rend decoder produced output identical to llama.cpp under a **16 MiB** cold-cache kernel cap. llama.cpp needed **256 MiB** and failed at 128 MiB or below. llama.cpp is about 4× faster when memory is plentiful. See [Linux ceiling A/B](docs/LINUX_CEILING_VERIFICATION.md).
 - **Racks and data centers:** `rend serve` (a node with calibrated per-job memory envelopes, a bounded queue, explicit rejections, an OpenAI-compatible API, Prometheus metrics and a web console) and `rend fleet` (headroom-aware routing and failover across nodes that join or are pinned). Three kernel-capped nodes on one VM showed live Proof **GREEN, CM 6.4**, and rejected overload explicitly. See [scale-out](docs/SCALE_OUT.md). There is no multi-host evidence yet.
 - `rend doctor` reports OS, memory tier (edge / workstation / server) and the hard-ceiling mechanism this host provides.
+- **Redesigned desktop app** with seven views, a guided three-step journey, chat and live Proof under a real OS memory limit, a Scale-out view, and dark and light themes. See [desktop app](docs/DESKTOP_APP.md).
+- **Packages and CI for all three OSes:** Linux tar.gz, .deb and AppImage; a universal macOS .app/.dmg; the Windows zip. All are built and smoke-tested on GitHub Actions runners.
+
+![Rend desktop: live Proof](docs/screenshots/app-proof-done.png)
 
 ## Build (GUI requires Rust 1.95+; core/CLI require 1.91+)
 

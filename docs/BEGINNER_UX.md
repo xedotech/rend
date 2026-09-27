@@ -43,4 +43,21 @@ At minimum, design and verify **empty, loading, success, error, unsupported and 
 
 On clean Linux and Windows installs, give several novice users (target five, including an 8 GiB PC owner) the goal: “Set this up, ask a question locally, and tell me what Proof actually established.” Do not coach them or require a terminal. Record completion, time to first useful answer (target ≤10 minutes after prerequisites/network are available), wrong interpretations of CM, model/engine setup failures and attempts to recover. Revise the flow and rerun until novices complete it and correctly distinguish structural from live Proof. This is a **target test**, not a result in this repository.
 
-Current source contains five modes and a four-step explanatory onboarding guide with simple empty-state actions. The Windows GUI compiles and its visible guide, Settings, Models and Proof were inspected on one build PC. The curated Qwen model and pinned Windows CPU engine each passed full size/SHA-256 download checks; headless desktop-backend tests streamed real answers and stopped a worker (see [engine verification](WINDOWS_ENGINE_VERIFICATION.md)). The Settings action can now fetch the engine on demand. This does **not** establish a complete beginner journey: visible Chat Send, keyboard accessibility, scalable text, clean-host setup and novice comprehension have not passed. The guide saves a marker when closed, but its current step is not restored after interruption and Close does not verify setup; native file dialogs and persistent chat history are missing, and text appeared small/tightly spaced. Do not mark the beginner journey complete from source, automated backend tests or a single operator inspection.
+**2026-09-27 redesign (Linux, locally exercised):**
+- **What changed:** the desktop app now uses a single design system shared with the web console (Inter/JetBrains Mono, dark and light themes). It has seven views: **Start here**, Chat, Models, Proof, **Scale out**, GenPerf and Settings.
+- **Guided journey:** a persisted three-step journey (model → question → proof) with one primary action per step. Progress shows in the sidebar, and the selected model is remembered between launches.
+- **Engines and memory limit:** Rend's built-in engine is the default, so no engine download is needed. A "Hard memory limit" toggle runs each answer in a separate process under the OS ceiling.
+- **Live Proof:** Proof runs a real answer under a kernel limit and explains the result in one sentence. GREEN only when enforced. "Limit too tight" is a readable RED, not an error.
+- **Other states:** empty, loading, running, success, failure, unsupported (VRAM) and no-gain (GenPerf) states all exist. Helper processes die with the app.
+
+**Exercised on Linux under Xvfb with the real model:** first launch, model selection, a capped chat answer (29 MiB kernel peak under 64 MiB) and live Proof (GREEN, 32 MiB limit). Starting a node, viewing a live fleet, and both themes were also exercised. Screenshots are in `screenshots/app-*.png`; see [DESKTOP_APP.md](DESKTOP_APP.md).
+
+**Still open:**
+- Native file pickers.
+- Session rename/delete and saved chat history.
+- Verified keyboard shortcuts: the Ctrl+1–7 bindings did not register under the window-manager-less Xvfb test harness.
+- Screen-reader labels.
+- Clean-host installs on Windows and macOS.
+- **The novice usability test.**
+
+Earlier state, for the record: the source contained five modes and a four-step explanatory onboarding guide with simple empty-state actions. The Windows GUI compiles and its visible guide, Settings, Models and Proof were inspected on one build PC. The curated Qwen model and pinned Windows CPU engine each passed full size/SHA-256 download checks; headless desktop-backend tests streamed real answers and stopped a worker (see [engine verification](WINDOWS_ENGINE_VERIFICATION.md)). The Settings action can now fetch the engine on demand. This does **not** establish a complete beginner journey: visible Chat Send, keyboard accessibility, scalable text, clean-host setup and novice comprehension have not passed. The guide saves a marker when closed, but its current step is not restored after interruption and Close does not verify setup; native file dialogs and persistent chat history are missing, and text appeared small/tightly spaced. Do not mark the beginner journey complete from source, automated backend tests or a single operator inspection.

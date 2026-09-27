@@ -2505,6 +2505,8 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "rend-core",
+ "rend-serve",
+ "serde_json",
  "sha2",
  "zip",
 ]
