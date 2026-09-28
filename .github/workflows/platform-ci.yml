@@ -28,6 +28,27 @@ jobs:
         run: cargo build --workspace --locked
       - name: Record runner architecture
         run: rustc -vV
+      - name: Linux lean preview package
+        if: runner.os == 'Linux'
+        run: bash scripts/build-linux-deb.sh
+      - name: Archive Linux preview for internal testing
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rend-linux-amd64-lean-preview
+          path: dist/rend-preview-linux-lean.deb
+          if-no-files-found: error
+      - name: Windows release preview package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/pack-windows.ps1 -Profile release -Jobs 2
+      - name: Archive Windows preview for internal testing
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rend-windows-release-preview
+          path: dist/Rend-windows-release-preview.zip
+          if-no-files-found: error
       - name: macOS unsigned preview package
         if: runner.os == 'macOS'
         run: bash scripts/pack-macos-preview.sh
