@@ -2,7 +2,9 @@
 
 The founder's 2026-09-27 [platform expansion](PLATFORM_SCOPE_2026.md) adds macOS, workstations, racks and data centers, with 8–16 GiB PCs retained as one test class. All new tier gates remain open. The motion introduction is a communication artifact, not product validation.
 
-The `platform-ci.yml` matrix and `pack-macos-preview.sh` are newly added source/preview gates. They require a successful hosted run before even a macOS **compiled** status is recorded. The zip is unsigned, unnotarized and for internal testing only; it is not a macOS release.
+The `platform-ci.yml` matrix builds and tests source on Linux, Windows and macOS, then packages preview artifacts. The macOS zip is unsigned and unnotarized; a hosted build is not Intel/Apple Silicon clean-host or release verification.
+
+**2026-09-28 preview packaging evidence:** At source commit `76c2cef`, the [hosted matrix](https://github.com/xedotech/rend/actions/runs/36485957318) passed formatting, full workspace tests and builds on Ubuntu 24.04, Windows and macOS. The Linux deb installed in a clean Ubuntu 24.04 container; its CLI ran and its GUI stayed alive under Xvfb for four seconds. The extracted Windows CLI and both extracted macOS CLIs ran `help`. These are CI-runner preview checks, not an end-to-end model download/chat/Proof journey, independent clean-host GUI test, signed macOS distribution, live capacity result or rack/data-center workload.
 
 The normative target is the [founder's original prompt](FOUNDER_MASTER_PROMPT.md) plus its [technical contract](PRODUCT_CONTRACT.md), [runtime expansion](REND_RUNTIME_BLUEPRINT.md) and [beginner UX requirement](BEGINNER_UX.md). Source present, compiled, measured and clean-host verified are different states. Do not mark a release gate passed just because a stub, script or documentation exists.
 
@@ -11,6 +13,7 @@ The normative target is the [founder's original prompt](FOUNDER_MASTER_PROMPT.md
 - [x] File-window and expert hot-set structural source; explicit unsupported GPU path.
 - [x] Five-view desktop source, four-step explanatory guide and default-OFF Boost control; Windows build and headless state tests pass, novice testing remains open.
 - [x] Linux/Windows package scripts with GGUF and case-fold guards.
+- [x] Three-platform hosted preview package matrix at `76c2cef`; Linux clean-container install/CLI/short GUI launch, Windows extracted CLI and macOS extracted CLI checks passed. See the preview packaging evidence above; release gates remain open.
 - [x] Rust 1.91 core/CLI compile and `scripts/core-smoke.py` PASS, including GGUF header rejection and feature guard; Rust formatting applied.
 - [x] Windows Rust 1.98.1/MSVC full workspace build, 15 tests, formatting, strict Clippy and both native/shell source smoke PASS. See [Windows verification](WINDOWS_BUILD_VERIFICATION.md).
 - [x] Windows **debug preview** zip built; names and five content hashes inspected after extraction; packaged CLI VRAM SKIP and responsive GUI startup/clean exit verified on the build PC.
