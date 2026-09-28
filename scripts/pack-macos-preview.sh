@@ -16,6 +16,7 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/Rend.app"
 mkdir -p "$app/Contents/MacOS" "$stage/bin" dist
 cp target/release/rend-desktop "$app/Contents/MacOS/Rend"
+cp target/release/rend "$app/Contents/MacOS/rend-cli"
 cp target/release/rend "$stage/bin/rend"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -33,7 +34,8 @@ cat > "$stage/README_PREVIEW.txt" <<'NOTE'
 Rend macOS source-build preview. Unsigned and not notarized.
 This package is for controlled testing only. It does not establish a live
 SCF-controlled decoder, Metal/VRAM proof, clean-host installation, or release.
-Rend.app is the desktop UI. bin/rend is the command-line program.
+Rend.app is the desktop UI. It includes a CLI for its own controls;
+bin/rend is the standalone command-line program.
 NOTE
 
 output="$root/dist/Rend-macos-preview-$architecture.zip"
@@ -41,4 +43,9 @@ output="$root/dist/Rend-macos-preview-$architecture.zip"
 # Keep the CLI and preview notice in the same archive without duplicating the app.
 (cd "$stage" && zip -q -r "$output" bin README_PREVIEW.txt)
 unzip -tq "$output"
+verify="$(mktemp -d)"
+trap 'rm -rf "$stage" "$verify"' EXIT
+ditto -x -k "$output" "$verify"
+"$verify/Rend.app/Contents/MacOS/rend-cli" help >/dev/null
+"$verify/bin/rend" help >/dev/null
 echo "Preview archive: $output"
