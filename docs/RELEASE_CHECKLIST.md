@@ -1,5 +1,9 @@
 # Release checklist — blocked
 
+The founder's 2026-09-27 [platform expansion](PLATFORM_SCOPE_2026.md) adds macOS, workstations, racks and data centers, with 8–16 GiB PCs retained as one test class. All new tier gates remain open. The motion introduction is a communication artifact, not product validation.
+
+The `platform-ci.yml` matrix and `pack-macos-preview.sh` are newly added source/preview gates. They require a successful hosted run before even a macOS **compiled** status is recorded. The zip is unsigned, unnotarized and for internal testing only; it is not a macOS release.
+
 The normative target is the [founder's original prompt](FOUNDER_MASTER_PROMPT.md) plus its [technical contract](PRODUCT_CONTRACT.md), [runtime expansion](REND_RUNTIME_BLUEPRINT.md) and [beginner UX requirement](BEGINNER_UX.md). Source present, compiled, measured and clean-host verified are different states. Do not mark a release gate passed just because a stub, script or documentation exists.
 
 - [x] New local git repository and three-crate workspace source.
@@ -28,5 +32,8 @@ The normative target is the [founder's original prompt](FOUNDER_MASTER_PROMPT.md
 - [ ] Signed offline license validation and release terms approved.
 - [ ] GGUF AppImage/deb and Windows zip built, inspected, installed and exercised.
 - [ ] GPU offload soaked on real hardware before any VRAM GREEN.
+- [ ] macOS core/CLI/GUI compiled and tested on Intel and Apple Silicon; signed/notarized clean-host package and truthful Metal states.
+- [ ] Workstation multi-job admission and live DRAM/VRAM Proof under equal limits, with latency/fairness evidence.
+- [ ] Physical rack failure-isolation and multi-node admission tests; data-center security, deployment and availability gates.
 
 Customer discovery and clearly labeled preview demos can proceed. Paid claims, release and scale should wait for the blocked product and hardware gates, including distinct consumer editing/game/thermal and workstation tests; an AI tensor experiment is not proof of those outcomes.
