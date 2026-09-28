@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
       - name: Current toolchain
@@ -31,6 +31,16 @@ jobs:
       - name: Linux lean preview package
         if: runner.os == 'Linux'
         run: bash scripts/build-linux-deb.sh
+      - name: Install and launch Linux preview in a clean container
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -i -v "$PWD/dist:/artifacts:ro" ubuntu:24.04 bash -e <<'SMOKE'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq /artifacts/rend-preview-linux-lean.deb xvfb xauth
+          rend help >/dev/null
+          xvfb-run -a bash -c 'Rend & pid=$!; sleep 4; kill -0 "$pid"; kill "$pid"; wait "$pid" || true'
+          SMOKE
       - name: Archive Linux preview for internal testing
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
@@ -42,6 +52,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/pack-windows.ps1 -Profile release -Jobs 2
+      - name: Run extracted Windows CLI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive dist/Rend-windows-release-preview.zip "$env:RUNNER_TEMP/rend-preview"
+          & "$env:RUNNER_TEMP/rend-preview/rend-cli.exe" help
       - name: Archive Windows preview for internal testing
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
