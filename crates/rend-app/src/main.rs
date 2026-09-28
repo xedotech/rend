@@ -562,6 +562,8 @@ impl RendApp {
             if ui.button("Open folder").clicked() {
                 let command = if cfg!(windows) {
                     "explorer"
+                } else if cfg!(target_os = "macos") {
+                    "open"
                 } else {
                     "xdg-open"
                 };
@@ -828,6 +830,8 @@ impl RendApp {
             if ui.button("Apply").clicked() {
                 let name = if cfg!(windows) {
                     "rend-cli.exe"
+                } else if cfg!(target_os = "macos") {
+                    "rend-cli"
                 } else {
                     "rend"
                 };
