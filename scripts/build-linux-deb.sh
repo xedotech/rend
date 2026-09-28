@@ -9,16 +9,36 @@ esac
 command -v dpkg-deb >/dev/null || { echo 'install dpkg-deb' >&2; exit 1; }
 cargo build --release -p rend-cli -p rend-app
 stage="$(mktemp -d)"
-trap 'rm -rf "$stage"' EXIT HUP INT TERM
+metadata="$(mktemp -d)"
+trap 'rm -rf "$stage" "$metadata"' EXIT HUP INT TERM
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/256x256/apps" dist
 cp target/release/rend-desktop "$stage/usr/bin/Rend"
 cp target/release/rend "$stage/usr/bin/rend"
 cp assets/rend.png "$stage/usr/share/icons/hicolor/256x256/apps/rend.png"
-cat > "$stage/DEBIAN/control" <<'EOF'
+mkdir -p "$metadata/debian"
+cat > "$metadata/debian/control" <<'EOF'
+Source: rend-preview
+Section: utils
+Priority: optional
+Maintainer: Rend project <maintainer@example.invalid>
+Standards-Version: 4.6.0
+
+Package: rend-preview
+Architecture: any
+Description: Rend semantic residency preview (lean build)
+EOF
+# Capture linked-library minimum versions from the binaries built on this host.
+linked="$(cd "$metadata" && dpkg-shlibdeps -O "$stage/usr/bin/Rend" "$stage/usr/bin/rend")"
+case "$linked" in
+  shlibs:Depends=*) linked="${linked#shlibs:Depends=}" ;;
+  *) echo 'Could not determine linked-library dependencies' >&2; exit 1 ;;
+esac
+cat > "$stage/DEBIAN/control" <<EOF
 Package: rend-preview
 Version: 0.1.0
 Architecture: amd64
 Maintainer: Rend project <maintainer@example.invalid>
+Depends: $linked, libx11-6, libxkbcommon0, libwayland-client0, libgl1, libxcursor1, libxi6, libxrandr2
 Description: Rend semantic residency preview (lean build)
 EOF
 cat > "$stage/usr/share/applications/rend.desktop" <<'EOF'
