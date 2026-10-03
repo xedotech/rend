@@ -49,4 +49,13 @@ export const windowControls = {
   minimize: () => inTauri && getCurrentWindow().minimize(),
   toggleMaximize: () => inTauri && getCurrentWindow().toggleMaximize(),
   close: () => inTauri && getCurrentWindow().close(),
+  /** Reports whether the window is maximized, now and after every resize. */
+  watchMaximized(change: (maximized: boolean) => void): () => void {
+    if (!inTauri) return () => undefined;
+    const win = getCurrentWindow();
+    const check = () => void win.isMaximized().then(change);
+    check();
+    const stop = win.onResized(check);
+    return () => void stop.then((unlisten) => unlisten());
+  },
 };

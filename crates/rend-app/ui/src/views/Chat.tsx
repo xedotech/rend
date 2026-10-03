@@ -1,5 +1,5 @@
 import { Check, Circle, Copy, PanelRight, RotateCcw } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { pickFile } from "../api";
 import { Composer } from "../components/Composer";
 import { Logo, TopBar } from "../components/chrome";
@@ -105,14 +105,33 @@ function Answer({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
   );
 }
 
-function MemoryPanel() {
+/** True while the window is too narrow to show the memory panel beside the chat. */
+function useNarrow() {
+  const measure = () => document.documentElement.clientWidth < 1024;
+  const [narrow, setNarrow] = useState(measure);
+  useEffect(() => {
+    // Watches the page itself, so zooming the text counts as narrowing it.
+    const observer = new ResizeObserver(() => setNarrow(measure()));
+    observer.observe(document.documentElement);
+    return () => observer.disconnect();
+  }, []);
+  return narrow;
+}
+
+function MemoryPanel({ overlay }: { overlay?: boolean }) {
   const { snap, memory, stream, setView } = useUI();
   if (!snap) return null;
   const active = snap.saved.sessions[snap.saved.active];
   const live = stream && active && stream.session === active.id ? memory : null;
   const shown: Memory | null = live ?? (snap.memory_session === active?.id ? snap.memory : null);
   return (
-    <aside className="flex w-[300px] flex-none flex-col gap-5 overflow-y-auto border-l border-line px-[22px] py-5" aria-label="Memory">
+    <aside
+      className={cx(
+        "flex w-[300px] flex-none flex-col gap-5 overflow-y-auto border-l border-line px-[22px] py-5",
+        overlay && "rise absolute inset-y-0 right-0 z-20 bg-bg shadow-[-24px_0_60px_-30px_rgba(0,0,0,0.5)]",
+      )}
+      aria-label="Memory"
+    >
       <div className="flex justify-between text-[12px] text-text-3">
         <span>Memory · this answer</span>
         <span>{snap.saved.engine === "rend" ? "Rend's count" : ""}</span>
@@ -172,6 +191,12 @@ function MemoryPanel() {
 export function ChatView() {
   const { snap, stream, memory: liveMemory, act, setDraft } = useUI();
   const scroller = useRef<HTMLDivElement>(null);
+  const narrow = useNarrow();
+  // On a narrow window the panel slides over the chat and isn't remembered.
+  const [overlay, setOverlay] = useState(false);
+  useEffect(() => {
+    if (!narrow) setOverlay(false);
+  }, [narrow]);
   const active = snap?.saved.sessions[snap.saved.active];
   const turns = active?.turns ?? [];
   const runningHere = !!snap && !!active && snap.running.chat_session === active.id;
@@ -191,7 +216,8 @@ export function ChatView() {
       </>
     );
   }
-  const panel = snap.saved.panel_open;
+  const panel = narrow ? overlay : snap.saved.panel_open;
+  const togglePanel = () => (narrow ? setOverlay(!overlay) : void act("update_settings", { patch: { panel_open: !panel } }));
   const memory = live ? liveMemory : snap.memory_session === active.id ? snap.memory : null;
   return (
     <>
@@ -203,11 +229,11 @@ export function ChatView() {
             {bytes(memory.peak)} / {bytes(memory.limit)}
           </Pill>
         )}
-        <IconButton label={panel ? "Hide memory panel" : "Show memory panel"} active={panel} onClick={() => void act("update_settings", { patch: { panel_open: !panel } })}>
+        <IconButton label={panel ? "Hide memory panel" : "Show memory panel"} active={panel} onClick={togglePanel}>
           <PanelRight size={16} strokeWidth={1.75} />
         </IconButton>
       </TopBar>
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
           <div ref={scroller} className="flex-1 overflow-y-auto">
             <div className="mx-auto flex w-full max-w-[720px] flex-col gap-7 px-8 pb-8 pt-9">
@@ -247,7 +273,7 @@ export function ChatView() {
             </div>
           </div>
         </div>
-        {panel && <MemoryPanel />}
+        {panel && <MemoryPanel overlay={narrow} />}
       </div>
     </>
   );

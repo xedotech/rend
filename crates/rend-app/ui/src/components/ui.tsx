@@ -132,10 +132,10 @@ export function Menu<T extends string | number>({ label, value, options, onSelec
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className={cx("inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-text-2 transition-colors hover:bg-hover hover:text-text disabled:opacity-40", mono && "font-mono text-[12px]", open && "bg-hover text-text")}
+        className={cx("inline-flex h-7 min-w-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12.5px] text-text-2 transition-colors hover:bg-hover hover:text-text disabled:opacity-40", mono && "font-mono text-[12px]", open && "bg-hover text-text")}
       >
-        {label}
-        <ChevronDown size={13} strokeWidth={1.75} />
+        <span className="min-w-0 max-w-[230px] truncate">{label}</span>
+        <ChevronDown size={13} strokeWidth={1.75} className="flex-none" />
       </button>
       {open && (
         <div

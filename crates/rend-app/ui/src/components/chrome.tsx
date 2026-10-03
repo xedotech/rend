@@ -1,5 +1,5 @@
-import { Box, Cpu, Gauge as GaugeIcon, Minus, MoreHorizontal, Search, Settings2, Square, SquarePen, X, Zap } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Box, Copy, Cpu, Gauge as GaugeIcon, Minus, MoreHorizontal, Search, Settings2, Square, SquarePen, X, Zap } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { windowControls } from "../api";
 import { ago, shortcut } from "../format";
 import { useUI } from "../store";
@@ -16,6 +16,8 @@ export function Logo({ size = 18 }: { size?: number }) {
 
 function WindowControls() {
   const platform = useUI((s) => s.snap?.platform);
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => (platform === "windows" ? windowControls.watchMaximized(setMaximized) : undefined), [platform]);
   if (platform !== "windows") return null;
   const base = "grid h-full w-[46px] place-items-center text-text-2 transition-colors hover:bg-hover hover:text-text";
   return (
@@ -23,8 +25,8 @@ function WindowControls() {
       <button type="button" aria-label="Minimize" className={base} onClick={windowControls.minimize}>
         <Minus size={15} strokeWidth={1.5} />
       </button>
-      <button type="button" aria-label="Maximize" className={base} onClick={windowControls.toggleMaximize}>
-        <Square size={12} strokeWidth={1.5} />
+      <button type="button" aria-label={maximized ? "Restore" : "Maximize"} className={base} onClick={windowControls.toggleMaximize}>
+        {maximized ? <Copy size={12} strokeWidth={1.5} className="-scale-x-100" /> : <Square size={12} strokeWidth={1.5} />}
       </button>
       <button type="button" aria-label="Close" className={cx(base, "hover:bg-[#e81123] hover:text-white")} onClick={windowControls.close}>
         <X size={16} strokeWidth={1.5} />

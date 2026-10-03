@@ -15,4 +15,15 @@ The app was driven through Windows UI Automation. The WebView2 interface exposes
 
 Screenshot 06 was taken after two small fixes found in this run: a user-stopped answer is no longer shown in error red, and the chat list's time no longer touches the title.
 
+A second pass (debug build, same profile) covered the rest of the shell. Keys were sent as real keystrokes with `SendKeys`:
+
+| # | Step | Result |
+| --- | --- | --- |
+| 7 | Ctrl+K, type "planets", Enter | The palette filtered to the chat and Enter opened it ([07](07-command-palette.png)) |
+| 8 | Ctrl+plus twice (125%) | **Found:** the model name in the composer wrapped onto three lines and the memory panel squeezed the chat. **Fixed:** menu labels stay on one line, and below 1024 px the panel slides over the chat instead ([08](08-zoom-125-panel-over-chat.png)). Ctrl+0 restored the normal layout. |
+| 9 | Window buttons | Maximize, Restore and Close worked. **Found:** the button still said "Maximize" when maximized. **Fixed:** it now reads "Restore" with the restore icon, checked after rebuilding. |
+| 10 | Settings › General › Light, then Proof | Light theme applied across the window ([09](09-light-theme-proof.png)) |
+| 11 | Close and relaunch | Light theme, the chat with all four replies, the engine choice and both Proof runs came back |
+| 12 | Models and Settings › Engines | Showed the real model file, its engine tags and "In use"; both engines "Ready" |
+
 Not covered here: the packaged Windows zip of this version, Linux and macOS runs beyond CI, a screen-reader user, a clean host, and novice testing. The earlier egui app's run is in [2026-10-03-desktop](../2026-10-03-desktop/README.md).
