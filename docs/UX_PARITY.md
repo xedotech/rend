@@ -2,6 +2,24 @@
 
 The founder requires beginner-first use, from first launch through a local result and understandable Proof. [BEGINNER_UX.md](BEGINNER_UX.md) specifies the full guided journey, ordinary-language copy, error/no-gain states, accessibility and clean-host usability gate. This preview does **not** meet that gate.
 
-Five navigation views and a four-step explanatory onboarding guide compile on Windows. Chat streams output from a local external engine and holds up to eight in-memory sessions. Models scans a local folder, filters, downloads one pinned publisher GGUF and confirms deletion. Proof shows file-window metrics, VRAM SKIP, copy/export and in-memory history. GenPerf launches a program with an advisory toggle. Settings exposes a pinned on-demand Windows CPU engine, temperature, Boost (OFF by default), a watch folder and unverified license import. On one build PC the visible guide, Settings, Models and Proof were inspected, and headless backend tests streamed and stopped real chat. This is [local preview verification](WINDOWS_ENGINE_VERIFICATION.md), not a novice or clean-host usability result.
+**2026-10-03 redesign.** The desktop app now has six views. See [BEGINNER_UX.md](BEGINNER_UX.md) for what each does.
 
-Missing before parity with polished runners: restoration of interrupted guide progress, persistent chat history, richer model metadata and memory guidance, progress and recovery polish, robust chat format handling, file dialogs, keyboard/scalable-text access, tray integration, live MoE Proof, multi-platform installation and clean-machine novice QA. The guide does remember when it was closed. The model and engine download paths have checksum verification and cancellation, but only the Windows build-PC path has been tested.
+- **Start here** is a four-step setup. It is saved across restarts and only marks a step done after a real event.
+- **Chat** keeps up to eight saved chats. Each reply is labeled with the engine that wrote it, and a memory gauge shows Rend-engine answers live.
+- **Models** has native file pickers and shows each file's architecture, quantization and compatible engines.
+- **Proof** runs a live answer in a separate process; on Windows a Job Object enforces the memory limit.
+- **GenPerf** passes the chosen file to the app.
+- **Settings** covers theme, text size, answer length, engine files, Silent Boost and the unverified license.
+
+The new app compiles, passes its unit tests, and each view was opened with example saved state on one Windows 11 PC. That is not a live-model, clean-host or novice result.
+
+Missing before parity with polished runners:
+
+- a live Proof and Rend-engine chat exercised with a real model after this redesign;
+- richer model metadata and memory guidance for more than one curated model;
+- tray integration and live MoE Proof;
+- verified screen-reader semantics (AccessKit is enabled but untested);
+- installation on Linux and macOS for this change;
+- clean-machine novice QA.
+
+The model and engine downloads have checksum verification and cancellation, but only the Windows build-PC path has been tested.

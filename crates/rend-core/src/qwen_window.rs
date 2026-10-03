@@ -389,6 +389,28 @@ pub fn generate_greedy_with(
     max_new_tokens: usize,
     budget: &BudgetTracker,
     cancel: &AtomicBool,
+    on_token: impl FnMut(usize) -> Result<(), String>,
+) -> Result<GreedyResult, String> {
+    generate_greedy_observed(
+        model,
+        prompt_ids,
+        max_new_tokens,
+        budget,
+        cancel,
+        |_| {},
+        on_token,
+    )
+}
+
+/// Like [`generate_greedy_with`], also reporting how many prompt tokens have
+/// been read. Prompt reading is slow on the scalar path, so a UI needs it.
+pub fn generate_greedy_observed(
+    model: &mut WindowModel,
+    prompt_ids: &[usize],
+    max_new_tokens: usize,
+    budget: &BudgetTracker,
+    cancel: &AtomicBool,
+    mut on_prompt: impl FnMut(usize),
     mut on_token: impl FnMut(usize) -> Result<(), String>,
 ) -> Result<GreedyResult, String> {
     if prompt_ids.is_empty() || max_new_tokens == 0 {
@@ -403,9 +425,10 @@ pub fn generate_greedy_with(
         return Err("greedy generation exceeds Qwen context".into());
     }
     let mut next_id = 0;
-    for &token_id in prompt_ids {
+    for (read, &token_id) in prompt_ids.iter().enumerate() {
         let logits = session.step(model, token_id, cancel)?;
         next_id = argmax(&logits.values)?.0;
+        on_prompt(read + 1);
     }
     let mut generated = Vec::with_capacity(max_new_tokens);
     generated.push(next_id);

@@ -1,4 +1,4 @@
-use rend_core::budget::{BudgetTracker, MemoryPlane};
+use rend_core::budget::{BudgetTracker, Material, MemoryPlane};
 use rend_core::{
     cool_scheduler::CoolScheduler, genperf, gguf_bpe::GgufBpe, gguf_index, license, models, paths,
     proof, quant_window, qwen_window, silent_boost,
@@ -157,7 +157,23 @@ fn ai(args: &[String]) -> Result<(), String> {
     }
     match opt(args, "--engine").unwrap_or("external") {
         "external" => {}
-        "rend" => return ai_rend(path, prompt, max_tokens, temperature, has(args, "--raw")),
+        "rend" => {
+            let budget_mib: u64 = opt(args, "--budget-mib")
+                .unwrap_or("64")
+                .parse()
+                .map_err(|_| "invalid --budget-mib")?;
+            if !(1..=65_536).contains(&budget_mib) {
+                return Err("--budget-mib must be between 1 and 65536".into());
+            }
+            return ai_rend(
+                path,
+                prompt,
+                max_tokens,
+                temperature,
+                has(args, "--raw"),
+                budget_mib * 1024 * 1024,
+            );
+        }
         other => {
             return Err(format!(
                 "unknown --engine '{other}' (expected external|rend)"
@@ -205,6 +221,7 @@ fn ai_rend(
     max_tokens: u32,
     temperature: f32,
     raw: bool,
+    budget_bytes: u64,
 ) -> Result<(), String> {
     if temperature > 0.0 {
         eprintln!("note: experimental Rend engine is greedy-only; ignoring --temp");
@@ -215,7 +232,7 @@ fn ai_rend(
         format!("<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n")
     };
     let tracker =
-        BudgetTracker::new(MemoryPlane::Dram, 64 * 1024 * 1024).map_err(|e| format!("{e:?}"))?;
+        BudgetTracker::new(MemoryPlane::Dram, budget_bytes).map_err(|e| format!("{e:?}"))?;
     let mut model = quant_window::WindowModel::open(path)?;
     model.set_reference_activation_rounding(true);
     let tokenizer = GgufBpe::load(model.index(), path)?;
@@ -267,6 +284,17 @@ fn ai_rend(
         tokens as f64 / seconds,
         result.kv_bytes,
         tracker.peak()
+    );
+    // One machine-readable line for the desktop app's live Proof.
+    eprintln!(
+        "rend-stats tokens={} seconds={:.3} owner_peak={} limit={} weights={} kv={} activations={}",
+        tokens,
+        seconds,
+        tracker.peak(),
+        tracker.limit_bytes(),
+        tracker.peak_by_material(Material::Weights),
+        tracker.peak_by_material(Material::Kv),
+        tracker.peak_by_material(Material::Activations),
     );
     Ok(())
 }
@@ -573,7 +601,7 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend [--budget-mib N]] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
 }
 #[cfg(test)]
 mod tests {
