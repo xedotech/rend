@@ -211,10 +211,13 @@ mod tests {
 
     #[test]
     fn the_chosen_file_is_part_of_the_command() {
+        // Built with the platform's own separator so the test runs everywhere.
+        let program = Path::new("Apps").join("darktable.exe");
         assert_eq!(
-            command_preview(r"C:\Apps\darktable.exe", r"D:\Photos\IMG 0412.ARW"),
-            r#"darktable.exe "D:\Photos\IMG 0412.ARW""#
+            command_preview(&program.display().to_string(), " IMG 0412.ARW "),
+            r#"darktable.exe "IMG 0412.ARW""#
         );
-        assert_eq!(command_preview("/usr/bin/gimp", "  "), "gimp");
+        let gimp = Path::new("bin").join("gimp");
+        assert_eq!(command_preview(&gimp.display().to_string(), "  "), "gimp");
     }
 }
