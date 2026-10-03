@@ -1,0 +1,791 @@
+//! The commands the interface calls, and the background threads that stream
+//! chat, Proof and download progress back to it as events.
+
+use crate::app::{license_path, AppState, ChatHandle, Memory, Snapshot};
+use crate::chat_run::{self, ChatEvent, ChatRun};
+use crate::proof_run::{self, ProofEvent};
+use crate::store::{self, EngineChoice, Outcome, Role, ThemeChoice, Turn};
+use crate::{library, model_download, system};
+use rend_core::budget::Material;
+use rend_core::{genperf, license, models, proof};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+type Reply<T> = Result<T, String>;
+
+fn changed(app: &AppHandle) {
+    let _ = app.emit("state", ());
+}
+
+#[tauri::command]
+pub fn snapshot(state: State<'_, AppState>) -> Snapshot {
+    state.lock().snapshot()
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct SettingsPatch {
+    theme: Option<ThemeChoice>,
+    engine: Option<EngineChoice>,
+    answer_tokens: Option<u32>,
+    temperature: Option<f32>,
+    less_memory: Option<bool>,
+    chat_limit_mib: Option<u32>,
+    proof_limit_mib: Option<u32>,
+    panel_open: Option<bool>,
+    models_dir: Option<String>,
+    reports_dir: Option<String>,
+    watch_dir: Option<String>,
+    external_engine: Option<String>,
+    genperf_program: Option<String>,
+    genperf_file: Option<String>,
+    genperf_prefetch: Option<bool>,
+}
+
+#[tauri::command]
+pub fn update_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    if inner.chat.is_some() && patch.engine.is_some_and(|e| e != inner.saved.engine) {
+        return Err("Stop the current answer before switching engines.".into());
+    }
+    let s = &mut inner.saved;
+    if let Some(v) = patch.theme {
+        s.theme = v;
+    }
+    if let Some(v) = patch.engine {
+        s.engine = v;
+    }
+    if let Some(v) = patch.answer_tokens {
+        s.answer_tokens = v.clamp(16, 512);
+    }
+    if let Some(v) = patch.temperature {
+        s.temperature = v.clamp(0.0, 1.5);
+    }
+    if let Some(v) = patch.less_memory {
+        s.less_memory = v;
+    }
+    if let Some(v) = patch.chat_limit_mib {
+        s.chat_limit_mib = v.clamp(4, 4096);
+    }
+    if let Some(v) = patch.proof_limit_mib {
+        s.proof_limit_mib = v.clamp(4, 4096);
+    }
+    if let Some(v) = patch.panel_open {
+        s.panel_open = v;
+    }
+    if let Some(v) = patch.models_dir {
+        s.models_dir = v;
+    }
+    if let Some(v) = patch.reports_dir {
+        s.reports_dir = v;
+    }
+    if let Some(v) = patch.watch_dir {
+        s.watch_dir = v;
+    }
+    if let Some(v) = patch.external_engine {
+        s.external_engine = v;
+    }
+    if let Some(v) = patch.genperf_program {
+        s.genperf_program = v;
+    }
+    if let Some(v) = patch.genperf_file {
+        s.genperf_file = v;
+    }
+    if let Some(v) = patch.genperf_prefetch {
+        s.genperf_prefetch = v;
+    }
+    state.persist(&inner);
+    Ok(inner.snapshot())
+}
+
+// ---------- chats ----------
+
+#[tauri::command]
+pub fn new_chat(state: State<'_, AppState>) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    if inner.chat.is_some() {
+        return Err("Stop the current answer before starting a new chat.".into());
+    }
+    inner.saved.new_session(system::now());
+    state.persist(&inner);
+    Ok(inner.snapshot())
+}
+
+#[tauri::command]
+pub fn select_chat(state: State<'_, AppState>, id: u64) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    let index = inner
+        .saved
+        .index_of(id)
+        .ok_or("That chat no longer exists.")?;
+    inner.saved.active = index;
+    state.persist(&inner);
+    Ok(inner.snapshot())
+}
+
+#[tauri::command]
+pub fn rename_chat(state: State<'_, AppState>, id: u64, title: String) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    let index = inner
+        .saved
+        .index_of(id)
+        .ok_or("That chat no longer exists.")?;
+    let title = title.trim();
+    if !title.is_empty() {
+        inner.saved.sessions[index].title = title.chars().take(80).collect();
+    }
+    state.persist(&inner);
+    Ok(inner.snapshot())
+}
+
+#[tauri::command]
+pub fn delete_chat(state: State<'_, AppState>, id: u64) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    if inner.chat.as_ref().is_some_and(|c| c.session_id == id) {
+        return Err("Stop the answer before deleting this chat.".into());
+    }
+    let index = inner
+        .saved
+        .index_of(id)
+        .ok_or("That chat no longer exists.")?;
+    inner.saved.delete_session(index);
+    state.persist(&inner);
+    Ok(inner.snapshot())
+}
+
+#[derive(Serialize, Clone)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ChatPush {
+    Prompt {
+        session: u64,
+        read: usize,
+        total: usize,
+    },
+    Text {
+        session: u64,
+        text: String,
+        tokens: usize,
+    },
+    Memory {
+        session: u64,
+        memory: Memory,
+    },
+    Done {
+        session: u64,
+    },
+}
+
+#[tauri::command]
+pub fn send(app: AppHandle, state: State<'_, AppState>, text: String) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    if inner.chat.is_some() {
+        return Err("An answer is already being written.".into());
+    }
+    let input = text.trim().to_owned();
+    if input.is_empty() {
+        return Err("Type a question first.".into());
+    }
+    let model = inner.saved.model.clone();
+    if !Path::new(&model).is_file() {
+        return Err("Choose a model first. Chat needs a model file on this PC.".into());
+    }
+    if let Err(error) = models::check_gguf_header(Path::new(&model)) {
+        return Err(format!("This file isn't a model Rend can read: {error}"));
+    }
+    let now = system::now();
+    inner.saved.active_session(now);
+    let index = inner.saved.active;
+    let session_id = inner.saved.sessions[index].id;
+    let run = match inner.saved.engine {
+        EngineChoice::Rend => {
+            // Only the current question: the Rend engine reads prompts at a few
+            // seconds per token, so earlier turns would take minutes.
+            let prompt = format!("<|im_start|>user\n{input}<|im_end|>\n<|im_start|>assistant\n");
+            chat_run::start_rend(
+                PathBuf::from(&model),
+                prompt,
+                inner.saved.answer_tokens as usize,
+                u64::from(inner.saved.chat_limit_mib) * 1024 * 1024,
+            )?
+        }
+        EngineChoice::External => {
+            let engine = library::external_engine(&inner.saved.external_engine).ok_or(
+                "No external engine is set up. Install one in Settings, or switch to the Rend engine.",
+            )?;
+            let (context, batch, keep) = if inner.saved.less_memory {
+                (512, 32, 4)
+            } else {
+                (1024, 64, 8)
+            };
+            let earlier: Vec<&Turn> = inner.saved.sessions[index]
+                .turns
+                .iter()
+                .filter(|t| !t.failed)
+                .rev()
+                .take(keep)
+                .collect();
+            let mut prompt = String::new();
+            for turn in earlier.into_iter().rev() {
+                let who = if turn.role == Role::User {
+                    "User"
+                } else {
+                    "Assistant"
+                };
+                prompt.push_str(&format!("{who}: {}\n", turn.text));
+            }
+            if prompt.is_empty() {
+                prompt = input.clone();
+            } else {
+                prompt.push_str(&format!("User: {input}\nAssistant:"));
+            }
+            chat_run::start_external(chat_run::ExternalRequest {
+                engine,
+                model,
+                prompt,
+                max_tokens: inner.saved.answer_tokens,
+                temperature: inner.saved.temperature,
+                context,
+                batch,
+            })?
+        }
+    };
+    let session = &mut inner.saved.sessions[index];
+    if session.title.is_empty() {
+        session.title = store::session_title(&input);
+    }
+    session.updated = now;
+    session.turns.push(Turn {
+        role: Role::User,
+        text: input,
+        meta: String::new(),
+        failed: false,
+    });
+    inner.chat = Some(ChatHandle {
+        session_id,
+        stop: run.stop.clone(),
+        child: run.child.clone(),
+    });
+    inner.memory = None;
+    state.persist(&inner);
+    let snapshot = inner.snapshot();
+    drop(inner);
+    forward_chat(app, run, session_id);
+    Ok(snapshot)
+}
+
+fn memory_of(run: &ChatRun, tokens: usize, running: bool) -> Option<Memory> {
+    let tracker = run.tracker.as_ref()?;
+    Some(Memory {
+        now: tracker.current(),
+        peak: tracker.peak(),
+        limit: tracker.limit_bytes(),
+        weights: tracker.peak_by_material(Material::Weights),
+        kv: tracker.peak_by_material(Material::Kv),
+        activations: tracker.peak_by_material(Material::Activations),
+        tokens,
+        seconds: run.started.elapsed().as_secs_f64(),
+        running,
+    })
+}
+
+/// Streams one answer to the interface and saves it when it ends.
+fn forward_chat(app: AppHandle, run: ChatRun, session: u64) {
+    thread::spawn(move || {
+        let mut text = String::new();
+        let mut tokens = 0;
+        let mut last_memory = Instant::now() - Duration::from_secs(1);
+        let (message, failed) = loop {
+            let event = run.rx.recv_timeout(Duration::from_millis(200));
+            match event {
+                Ok(ChatEvent::Prompt(read, total)) => {
+                    let _ = app.emit(
+                        "chat",
+                        ChatPush::Prompt {
+                            session,
+                            read,
+                            total,
+                        },
+                    );
+                }
+                Ok(ChatEvent::Token) => tokens += 1,
+                Ok(ChatEvent::Text(chunk)) => {
+                    text.push_str(&chunk);
+                    let _ = app.emit(
+                        "chat",
+                        ChatPush::Text {
+                            session,
+                            text: chunk,
+                            tokens,
+                        },
+                    );
+                }
+                Ok(ChatEvent::Finished(meta)) => break (meta, false),
+                Ok(ChatEvent::Failed(message)) => break (message, true),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    break ("The engine stopped unexpectedly.".to_string(), true)
+                }
+            }
+            if last_memory.elapsed() >= Duration::from_millis(250) {
+                last_memory = Instant::now();
+                if let Some(memory) = memory_of(&run, tokens, true) {
+                    let _ = app.emit("chat", ChatPush::Memory { session, memory });
+                }
+            }
+        };
+        let state = app.state::<AppState>();
+        {
+            let mut inner = state.lock();
+            if let Some(memory) = memory_of(&run, tokens, false) {
+                inner.memory = Some((session, memory));
+            }
+            let text = text.trim_end();
+            let text = text.strip_suffix("[end of text]").unwrap_or(text).trim();
+            if !failed {
+                inner.saved.first_answer_done = true;
+            }
+            if let Some(index) = inner.saved.index_of(session) {
+                let chat = &mut inner.saved.sessions[index];
+                chat.updated = system::now();
+                chat.turns.push(Turn {
+                    role: run.role,
+                    text: text.to_owned(),
+                    meta: message,
+                    failed,
+                });
+            }
+            inner.chat = None;
+            state.persist(&inner);
+        }
+        let _ = app.emit("chat", ChatPush::Done { session });
+        changed(&app);
+    });
+}
+
+#[tauri::command]
+pub fn stop(state: State<'_, AppState>) {
+    let inner = state.lock();
+    if let Some(chat) = &inner.chat {
+        chat.stop.store(true, Ordering::Relaxed);
+        if let Some(child) = &chat.child {
+            if let Ok(mut process) = child.lock() {
+                let _ = process.kill();
+            }
+        }
+    }
+}
+
+// ---------- models ----------
+
+#[derive(Serialize)]
+pub struct ModelRow {
+    path: String,
+    name: String,
+    bytes: u64,
+    describe: String,
+    is_model: bool,
+    runs_in_rend: bool,
+}
+
+#[derive(Serialize)]
+pub struct Library {
+    dir: String,
+    files: Vec<ModelRow>,
+    curated: Curated,
+}
+
+#[derive(Serialize)]
+pub struct Curated {
+    name: &'static str,
+    file: &'static str,
+    source: &'static str,
+    revision: &'static str,
+    bytes: u64,
+    sha256: &'static str,
+    path: String,
+    downloaded: bool,
+}
+
+#[tauri::command]
+pub fn library(state: State<'_, AppState>) -> Library {
+    let dir = state.lock().saved.models_dir.clone();
+    let files = library::scan(Path::new(&dir))
+        .into_iter()
+        .map(|entry| ModelRow {
+            path: entry.path.display().to_string(),
+            describe: entry.kind.describe(),
+            is_model: entry.kind.is_model(),
+            runs_in_rend: entry.kind.runs_in_rend(),
+            name: entry.name,
+            bytes: entry.bytes,
+        })
+        .collect();
+    let curated = Path::new(&dir).join(model_download::NAME);
+    Library {
+        curated: Curated {
+            name: "Qwen2.5 0.5B Instruct",
+            file: model_download::NAME,
+            source: model_download::SOURCE,
+            revision: model_download::REVISION,
+            bytes: model_download::SIZE,
+            sha256: model_download::SHA256,
+            downloaded: std::fs::metadata(&curated).is_ok_and(|m| m.len() == model_download::SIZE),
+            path: curated.display().to_string(),
+        },
+        dir,
+        files,
+    }
+}
+
+#[tauri::command]
+pub fn use_model(state: State<'_, AppState>, path: String) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    if inner.chat.is_some() {
+        return Err("Stop the current answer before switching models.".into());
+    }
+    if !Path::new(&path).is_file() {
+        return Err("That file no longer exists.".into());
+    }
+    inner.saved.model = path;
+    state.persist(&inner);
+    Ok(inner.snapshot())
+}
+
+#[tauri::command]
+pub fn delete_model(state: State<'_, AppState>, path: String) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    if inner.chat.is_some() && inner.saved.model == path {
+        return Err("Stop the answer before deleting the model it uses.".into());
+    }
+    std::fs::remove_file(&path).map_err(|e| format!("Couldn't delete the file: {e}"))?;
+    if inner.saved.model == path {
+        inner.saved.model.clear();
+    }
+    state.persist(&inner);
+    Ok(inner.snapshot())
+}
+
+#[derive(Serialize, Clone)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Progress {
+    Progress { bytes: u64, total: u64 },
+    Done { ok: bool, message: String },
+}
+
+/// Reports a partial download's size until `done` is set.
+fn watch_progress(
+    app: AppHandle,
+    event: &'static str,
+    partial: PathBuf,
+    total: u64,
+    done: Arc<AtomicBool>,
+) {
+    thread::spawn(move || {
+        while !done.load(Ordering::Relaxed) {
+            let bytes = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+            let _ = app.emit(event, Progress::Progress { bytes, total });
+            thread::sleep(Duration::from_millis(300));
+        }
+    });
+}
+
+#[tauri::command]
+pub fn download_model(app: AppHandle, state: State<'_, AppState>) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    if inner.download_cancel.is_some() {
+        return Err("A download is already running.".into());
+    }
+    let dir = PathBuf::from(&inner.saved.models_dir);
+    let cancel = Arc::new(AtomicBool::new(false));
+    inner.download_cancel = Some(cancel.clone());
+    let snapshot = inner.snapshot();
+    drop(inner);
+    let done = Arc::new(AtomicBool::new(false));
+    watch_progress(
+        app.clone(),
+        "download",
+        model_download::partial_path(&dir),
+        model_download::SIZE,
+        done.clone(),
+    );
+    thread::spawn(move || {
+        let result = model_download::download(&dir, &cancel);
+        done.store(true, Ordering::Relaxed);
+        let state = app.state::<AppState>();
+        let message = {
+            let mut inner = state.lock();
+            inner.download_cancel = None;
+            let message = match &result {
+                Ok(path) => {
+                    if inner.chat.is_none() {
+                        inner.saved.model = path.display().to_string();
+                    }
+                    "Downloaded and verified against the publisher's fingerprint.".to_string()
+                }
+                Err(error) => error.clone(),
+            };
+            state.persist(&inner);
+            message
+        };
+        let _ = app.emit(
+            "download",
+            Progress::Done {
+                ok: result.is_ok(),
+                message,
+            },
+        );
+        changed(&app);
+    });
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn cancel_download(state: State<'_, AppState>) {
+    if let Some(cancel) = &state.lock().download_cancel {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+// ---------- engines ----------
+
+#[tauri::command]
+pub fn install_engine(app: AppHandle, state: State<'_, AppState>) -> Reply<Snapshot> {
+    #[cfg(windows)]
+    {
+        let mut inner = state.lock();
+        if inner.engine_cancel.is_some() {
+            return Err("The engine is already being installed.".into());
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        inner.engine_cancel = Some(cancel.clone());
+        let snapshot = inner.snapshot();
+        drop(inner);
+        let done = Arc::new(AtomicBool::new(false));
+        watch_progress(
+            app.clone(),
+            "engine",
+            crate::engine_download::partial_path(),
+            crate::engine_download::SIZE,
+            done.clone(),
+        );
+        thread::spawn(move || {
+            let result = crate::engine_download::download(&cancel);
+            done.store(true, Ordering::Relaxed);
+            let state = app.state::<AppState>();
+            state.lock().engine_cancel = None;
+            let _ = app.emit(
+                "engine",
+                Progress::Done {
+                    ok: result.is_ok(),
+                    message: match result {
+                        Ok(_) => "llama.cpp is installed and verified.".into(),
+                        Err(error) => error,
+                    },
+                },
+            );
+            changed(&app);
+        });
+        Ok(snapshot)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state);
+        Err("Rend can download the engine on Windows only. Choose a llama.cpp file instead.".into())
+    }
+}
+
+#[tauri::command]
+pub fn cancel_engine(state: State<'_, AppState>) {
+    if let Some(cancel) = &state.lock().engine_cancel {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+// ---------- proof ----------
+
+#[derive(Serialize, Clone)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ProofPush {
+    Stage { text: String },
+    Done,
+}
+
+#[tauri::command]
+pub fn run_proof(app: AppHandle, state: State<'_, AppState>) -> Reply<Snapshot> {
+    let mut inner = state.lock();
+    if inner.proof_cancel.is_some() {
+        return Err("A test is already running.".into());
+    }
+    if !inner.model().is_some_and(|m| m.runs_in_rend) {
+        return Err(
+            "Proof runs Rend's own engine, which needs a Qwen2 model. Choose one in Models.".into(),
+        );
+    }
+    let job = proof_run::start(
+        PathBuf::from(&inner.saved.model),
+        inner.saved.proof_limit_mib,
+        inner.machine.summary(),
+    );
+    inner.proof_cancel = Some(job.cancel.clone());
+    let snapshot = inner.snapshot();
+    drop(inner);
+    thread::spawn(move || {
+        for event in job.rx.iter() {
+            match event {
+                ProofEvent::Stage(text) => {
+                    let _ = app.emit("proof", ProofPush::Stage { text });
+                }
+                ProofEvent::Done(record) => {
+                    let state = app.state::<AppState>();
+                    let mut inner = state.lock();
+                    inner.proof_cancel = None;
+                    if record.outcome != Outcome::Failed {
+                        inner.saved.proof_done = true;
+                    }
+                    inner.saved.record_proof(*record);
+                    state.persist(&inner);
+                    break;
+                }
+            }
+        }
+        let state = app.state::<AppState>();
+        state.lock().proof_cancel = None;
+        let _ = app.emit("proof", ProofPush::Done);
+        changed(&app);
+    });
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn stop_proof(state: State<'_, AppState>) {
+    if let Some(cancel) = &state.lock().proof_cancel {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+pub fn proof_summary(state: State<'_, AppState>, index: usize) -> Reply<String> {
+    let inner = state.lock();
+    let record = inner
+        .saved
+        .history
+        .get(index)
+        .ok_or("That run no longer exists.")?;
+    Ok(proof_run::summary(record))
+}
+
+#[tauri::command]
+pub fn save_report(state: State<'_, AppState>, index: usize, path: String) -> Reply<String> {
+    let inner = state.lock();
+    let record = inner
+        .saved
+        .history
+        .get(index)
+        .ok_or("That run no longer exists.")?;
+    let path = PathBuf::from(path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, proof_run::report_json(record))
+        .map_err(|e| format!("Couldn't save the report: {e}"))?;
+    Ok(format!("Saved to {}", path.display()))
+}
+
+/// The structural checks under Proof → Advanced. They read a file through a
+/// small buffer; they are not model tests.
+#[tauri::command]
+pub fn structural_check(state: State<'_, AppState>, kind: String) -> Reply<String> {
+    let model = state.lock().saved.model.clone();
+    let result = match kind.as_str() {
+        "graphics" => proof::vram_skip(),
+        _ => proof::dram_file(Path::new(&model), 1024 * 1024)
+            .map_err(|e| format!("The file check needs a model file: {e}"))?,
+    };
+    Ok(result.markdown())
+}
+
+// ---------- launch, boost, license, folders ----------
+
+#[tauri::command]
+pub fn launch_app(state: State<'_, AppState>) -> Reply<String> {
+    let inner = state.lock();
+    let program = PathBuf::from(inner.saved.genperf_program.trim());
+    if !program.is_file() {
+        return Err("Choose the app to open first.".into());
+    }
+    let file = inner.saved.genperf_file.trim().to_owned();
+    let mut note = "The file wasn't read ahead.".to_string();
+    if cfg!(target_os = "linux") && inner.saved.genperf_prefetch && !file.is_empty() {
+        note = match genperf::advise(Path::new(&file)) {
+            Ok(()) => "Asked Linux to read the file ahead.".into(),
+            Err(error) => format!("Reading ahead failed ({error}); the app opened anyway."),
+        };
+    }
+    let mut command = Command::new(&program);
+    if !file.is_empty() {
+        command.arg(&file);
+    }
+    command
+        .spawn()
+        .map_err(|e| format!("Couldn't open the app: {e}"))?;
+    let name = program
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(format!("Opened {name}. {note}"))
+}
+
+#[tauri::command]
+pub fn apply_boost(state: State<'_, AppState>, on: bool) -> Reply<String> {
+    if !cfg!(target_os = "linux") {
+        return Err("Silent Boost works on Linux only for now.".into());
+    }
+    let watch = state.lock().saved.watch_dir.clone();
+    let cli = system::cli_path().ok_or("Rend's command-line tool isn't next to the app.")?;
+    let mut command = Command::new(cli);
+    command.args(["silent-boost", if on { "start" } else { "stop" }]);
+    if on && Path::new(&watch).is_dir() {
+        command.args(["--watch-dir", &watch]);
+    }
+    system::hide_console(&mut command);
+    let output = command.output().map_err(|e| e.to_string())?;
+    if output.status.success() {
+        Ok(if on {
+            "Silent Boost is on.".into()
+        } else {
+            "Silent Boost is off.".into()
+        })
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+#[tauri::command]
+pub fn import_license(state: State<'_, AppState>, path: String) -> Reply<Snapshot> {
+    license::import_unverified(Path::new(&path), &license_path())
+        .map_err(|e| format!("Couldn't import it: {e}"))?;
+    Ok(state.lock().snapshot())
+}
+
+#[tauri::command]
+pub fn open_folder(path: String) -> Reply<()> {
+    let path = PathBuf::from(path);
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    library::open_in_file_manager(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn reset_setup(state: State<'_, AppState>) -> Snapshot {
+    let mut inner = state.lock();
+    inner.saved.first_answer_done = false;
+    inner.saved.proof_done = false;
+    state.persist(&inner);
+    inner.snapshot()
+}

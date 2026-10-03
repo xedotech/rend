@@ -8,13 +8,17 @@ fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+# The desktop binary embeds the built interface (crates/rend-app/ui/dist).
+[[ -d crates/rend-app/ui/node_modules ]] || npm ci --prefix crates/rend-app/ui
+npm run build --prefix crates/rend-app/ui
 cargo build --release --locked -p rend-app -p rend-cli
 
 architecture="$(uname -m)"
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Rend.app"
-mkdir -p "$app/Contents/MacOS" "$stage/bin" dist
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/bin" dist
+cp crates/rend-app/icons/icon.icns "$app/Contents/Resources/Rend.icns"
 cp target/release/rend-desktop "$app/Contents/MacOS/Rend"
 cp target/release/rend "$app/Contents/MacOS/rend-cli"
 cp target/release/rend "$stage/bin/rend"
@@ -27,6 +31,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleVersion</key><string>0.1.0</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleExecutable</key><string>Rend</string>
+<key>CFBundleIconFile</key><string>Rend</string>
+<key>NSHighResolutionCapable</key><true/>
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST

@@ -43,20 +43,21 @@ At minimum, design and verify **empty, loading, success, error, unsupported and 
 
 On clean Linux and Windows installs, give several novice users (target five, including an 8 GiB PC owner) the goal: “Set this up, ask a question locally, and tell me what Proof actually established.” Do not coach them or require a terminal. Record completion, time to first useful answer (target ≤10 minutes after prerequisites/network are available), wrong interpretations of CM, model/engine setup failures and attempts to recover. Revise the flow and rerun until novices complete it and correctly distinguish structural from live Proof. This is a **target test**, not a result in this repository.
 
-**2026-10-03 redesign (current source).** The app has six views: Start here, Chat, Models, Proof, GenPerf and Settings.
+**2026-10-03 rebuild (current source).** The founder judged the first redesign (egui) "mid" next to Codex, Claude and orchestrator desktop apps, and chose a Codex-style direction: monochrome, a tight sans (Geist) with a mono for numbers, few borders, and the composer as the center of gravity. The app is now Tauri 2 with a React interface; the Rust side still owns every action and all state.
 
-- **Start here** replaces the pop-up guide. Its four steps (model, engine, first answer, Proof) are saved across restarts and complete only from real events.
-- **Chat** keeps up to eight saved chats with rename and delete. Each reply is labeled with the engine that wrote it, and the external engine's errors are shown in the reply. A memory gauge shows what a Rend-engine answer holds.
-- **Models** has a native file picker. It reads architecture and quantization from the GGUF header, labels which engines can run each file, and confirms deletes inline.
-- **Proof** runs a live answer in a separate process, with a Windows Job Object enforcing the limit. It shows the peak, a per-material breakdown and untracked memory, and gives the capacity ratio only as a secondary, explained line. Structural checks sit under Advanced.
-- **Every view** has designed empty, error, unsupported and no-gain states.
-- **Keyboard:** Ctrl+1–6, Ctrl+N, Ctrl+O, Enter to send, Shift+Enter for a new line and Esc to stop, plus text size, dark/light/system themes and visible focus rings on custom widgets.
+- **Layout:** a quiet sidebar (New chat, Search, Proof, Models, Launch an app, then the chat list) and one main surface. There is no separate setup screen. A first-run chat shows one headline, the composer, and either a one-click model download or three starter questions. A single line of four steps (model, engine, first answer, Proof) completes only from real events and is saved.
+- **Chat** keeps up to eight chats with inline rename and delete. Model, engine and memory limit are menus in the composer. Each reply carries a quiet mono line: engine, tokens, time and the most memory it held. A side panel shows the Rend engine's live count by part (model parts, working memory, conversation); for llama.cpp it says plainly that Rend doesn't measure that engine.
+- **Proof** is a run list with a detail pane: a verdict sentence, the whole-process peak in large type on a scale to the limit, and a facts table. The capacity ratio is behind an info toggle, and structural checks sit under Advanced checks.
+- **Models** is one list: what's on this PC (with engine compatibility tags, Use, Show in folder and an inline delete confirmation) and the curated download with progress.
+- **Search / Ctrl+K** opens a command palette over chats and actions.
+- **Keyboard:** Ctrl+K, Ctrl+N, Ctrl+comma (Settings), Enter to send, Shift+Enter for a new line, Esc to stop, Ctrl+plus/minus to zoom. System, light and dark themes; visible focus rings.
 
-This redesign compiles and passes its unit tests. On one 8 GB Windows 11 PC, the release app was then driven through its accessibility tree with the verified model (see the [desktop evidence](evidence/2026-10-03-desktop/README.md)):
-- choose the model, get a Rend-engine chat answer, run Proof (fit at 16 MiB, didn't fit at 8 MiB);
-- keyboard send, stop and new chat;
-- state restored after a restart.
+The browser preview (`npm run dev`, sample data) was checked for Chat, Proof, Models, Launch, Settings, the palette, the first-run state and both themes. On one 8 GB Windows 11 PC, the release build was driven through Windows UI Automation (the web view exposes the same names a screen reader would) with the verified model ([Tauri evidence](evidence/2026-10-03-desktop-tauri/README.md)):
+- a Rend-engine answer streamed with the live memory panel ("Mercury, Venus, and Earth", 15 tokens in 50.1 s, held at most 1.2 MiB under a 16 MiB limit);
+- Stop ended an answer and restored Send;
+- Proof fit at 16 MiB (whole-process peak 10 MiB, enforced by Windows) and didn't fit at 8 MiB;
+- the llama.cpp engine answered "17 times 23 is 391." in 3.1 s.
 
-AccessKit exposes the controls with their names, but no screen-reader user has tried it. That run was on the build PC, not a clean host, and the external engine wasn't exercised. The paragraph below describes the earlier preview.
+No screen-reader user has tried it, the run was on the build PC rather than a clean host, and Linux and macOS builds of this version have only CI coverage. The earlier egui run is in the [desktop evidence](evidence/2026-10-03-desktop/README.md). The paragraph below describes the preview before both.
 
 Earlier source contained five modes and a four-step explanatory onboarding guide with simple empty-state actions. The Windows GUI compiles and its visible guide, Settings, Models and Proof were inspected on one build PC. The curated Qwen model and pinned Windows CPU engine each passed full size/SHA-256 download checks; headless desktop-backend tests streamed real answers and stopped a worker (see [engine verification](WINDOWS_ENGINE_VERIFICATION.md)). The Settings action can now fetch the engine on demand. This does **not** establish a complete beginner journey: visible Chat Send, keyboard accessibility, scalable text, clean-host setup and novice comprehension have not passed. The guide saves a marker when closed, but its current step is not restored after interruption and Close does not verify setup; native file dialogs and persistent chat history are missing, and text appeared small/tightly spaced. Do not mark the beginner journey complete from source, automated backend tests or a single operator inspection.

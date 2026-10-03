@@ -1,57 +1,15 @@
-//! Everything the app remembers between runs. eframe writes it to its
-//! per-user data folder; nothing here leaves the computer.
+//! Everything the app remembers between runs, stored as JSON in the user's
+//! config folder (or `REND_STATE_FILE`). Nothing here leaves the computer.
 
 use rend_core::paths;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 pub const MAX_SESSIONS: usize = 8;
 pub const MAX_HISTORY: usize = 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
-pub enum View {
-    #[default]
-    Start,
-    Chat,
-    Models,
-    Proof,
-    GenPerf,
-    Settings,
-}
-
-impl View {
-    pub const ALL: [View; 6] = [
-        View::Start,
-        View::Chat,
-        View::Models,
-        View::Proof,
-        View::GenPerf,
-        View::Settings,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            View::Start => "Start here",
-            View::Chat => "Chat",
-            View::Models => "Models",
-            View::Proof => "Proof",
-            View::GenPerf => "GenPerf",
-            View::Settings => "Settings",
-        }
-    }
-
-    pub fn hint(self) -> &'static str {
-        match self {
-            View::Start => "Setup",
-            View::Chat => "Ask the local model",
-            View::Models => "Get or choose a model",
-            View::Proof => "What memory was used",
-            View::GenPerf => "Launch file-heavy apps",
-            View::Settings => "Engine, theme, license",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ThemeChoice {
     #[default]
     System,
@@ -60,6 +18,7 @@ pub enum ThemeChoice {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EngineChoice {
     /// Rend's own experimental decoder, inside the app.
     #[default]
@@ -69,20 +28,11 @@ pub enum EngineChoice {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Role {
     User,
     RendEngine,
     External,
-}
-
-impl Role {
-    pub fn label(self) -> &'static str {
-        match self {
-            Role::User => "You",
-            Role::RendEngine => "Rend engine · experimental",
-            Role::External => "llama.cpp · external",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -97,22 +47,15 @@ pub struct Turn {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Session {
+    #[serde(default)]
+    pub id: u64,
     pub title: String,
     pub updated: u64,
     pub turns: Vec<Turn>,
 }
 
-impl Session {
-    pub fn display_title(&self) -> &str {
-        if self.title.is_empty() {
-            "New chat"
-        } else {
-            &self.title
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Fit,
     DidNotFit,
@@ -154,21 +97,12 @@ impl ProofRecord {
             self.owner_peak
         }
     }
-
-    pub fn untracked(&self) -> u64 {
-        match (self.enforced, self.process_peak, self.owner_peak) {
-            (true, Some(process), Some(owner)) => process.saturating_sub(owner),
-            _ => 0,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
-    pub view: View,
     pub theme: ThemeChoice,
-    pub text_scale: f32,
     pub model: String,
     pub models_dir: String,
     pub reports_dir: String,
@@ -180,8 +114,10 @@ pub struct Saved {
     pub less_memory: bool,
     pub chat_limit_mib: u32,
     pub proof_limit_mib: u32,
+    pub panel_open: bool,
     pub sessions: Vec<Session>,
     pub active: usize,
+    pub next_id: u64,
     pub first_answer_done: bool,
     pub proof_done: bool,
     pub history: Vec<ProofRecord>,
@@ -194,9 +130,7 @@ pub struct Saved {
 impl Default for Saved {
     fn default() -> Self {
         Self {
-            view: View::Start,
             theme: ThemeChoice::System,
-            text_scale: 1.0,
             model: String::new(),
             models_dir: paths::models_dir().display().to_string(),
             reports_dir: default_reports_dir(),
@@ -207,8 +141,10 @@ impl Default for Saved {
             less_memory: true,
             chat_limit_mib: 16,
             proof_limit_mib: 16,
+            panel_open: true,
             sessions: Vec::new(),
             active: 0,
+            next_id: 1,
             first_answer_done: false,
             proof_done: false,
             history: Vec::new(),
@@ -221,7 +157,40 @@ impl Default for Saved {
 }
 
 impl Saved {
+    /// Where the state file lives: `REND_STATE_FILE`, or the config folder.
+    pub fn file() -> PathBuf {
+        std::env::var_os("REND_STATE_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| paths::config_dir().join("desktop-state.json"))
+    }
+
+    /// Reads saved state, falling back to defaults when the file is missing
+    /// or unreadable, so a damaged file never stops the app from starting.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Writes atomically: a temporary file, then a rename.
+    pub fn store(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let temporary = path.with_extension("json.tmp");
+        std::fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(temporary, path)
+    }
+
+    fn take_id(&mut self) -> u64 {
+        let id = self.next_id.max(1);
+        self.next_id = id + 1;
+        id
+    }
+
     /// Adds an empty chat, removing the oldest beyond the limit of eight.
+    /// An empty chat that is already open is reused.
     pub fn new_session(&mut self, now: u64) {
         if self
             .sessions
@@ -230,7 +199,9 @@ impl Saved {
         {
             return;
         }
+        let id = self.take_id();
         self.sessions.push(Session {
+            id,
             updated: now,
             ..Default::default()
         });
@@ -242,13 +213,19 @@ impl Saved {
 
     pub fn active_session(&mut self, now: u64) -> &mut Session {
         if self.sessions.is_empty() {
+            let id = self.take_id();
             self.sessions.push(Session {
+                id,
                 updated: now,
                 ..Default::default()
             });
         }
         self.active = self.active.min(self.sessions.len() - 1);
         &mut self.sessions[self.active]
+    }
+
+    pub fn index_of(&self, id: u64) -> Option<usize> {
+        self.sessions.iter().position(|s| s.id == id)
     }
 
     pub fn delete_session(&mut self, index: usize) {
@@ -267,11 +244,24 @@ impl Saved {
             self.history.drain(..extra);
         }
     }
+
+    /// Gives ids to chats saved before ids existed.
+    pub fn repair(&mut self) {
+        for index in 0..self.sessions.len() {
+            if self.sessions[index].id == 0 {
+                let id = self.take_id();
+                self.sessions[index].id = id;
+            }
+        }
+        if self.active >= self.sessions.len() {
+            self.active = self.sessions.len().saturating_sub(1);
+        }
+    }
 }
 
 fn default_reports_dir() -> String {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
-    home.map(|h| std::path::PathBuf::from(h).join("Documents").join("Rend"))
+    crate::system::documents_dir()
+        .map(|documents| documents.join("Rend"))
         .unwrap_or_else(|| paths::data_dir().join("reports"))
         .display()
         .to_string()
@@ -279,8 +269,8 @@ fn default_reports_dir() -> String {
 
 pub fn session_title(text: &str) -> String {
     let line = text.lines().next().unwrap_or("").trim();
-    let mut title: String = line.chars().take(40).collect();
-    if line.chars().count() > 40 {
+    let mut title: String = line.chars().take(48).collect();
+    if line.chars().count() > 48 {
         title.push('…');
     }
     title
@@ -290,17 +280,24 @@ pub fn session_title(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn user(text: &str) -> Turn {
+        Turn {
+            role: Role::User,
+            text: text.into(),
+            meta: String::new(),
+            failed: false,
+        }
+    }
+
     #[test]
     fn keeps_at_most_eight_chats_and_reuses_an_empty_one() {
         let mut saved = Saved::default();
         for i in 0..12 {
             saved.new_session(i);
-            saved.active_session(i).turns.push(Turn {
-                role: Role::User,
-                text: format!("question {i}"),
-                meta: String::new(),
-                failed: false,
-            });
+            saved
+                .active_session(i)
+                .turns
+                .push(user(&format!("question {i}")));
         }
         assert_eq!(saved.sessions.len(), MAX_SESSIONS);
         assert_eq!(saved.active, MAX_SESSIONS - 1);
@@ -309,6 +306,19 @@ mod tests {
         saved.new_session(100);
         assert_eq!(saved.sessions.len(), MAX_SESSIONS);
         assert!(saved.sessions.last().unwrap().turns.is_empty());
+    }
+
+    #[test]
+    fn chat_ids_are_unique_and_survive_deletes() {
+        let mut saved = Saved::default();
+        saved.active_session(1).turns.push(user("a"));
+        saved.new_session(2);
+        saved.active_session(2).turns.push(user("b"));
+        let ids: Vec<u64> = saved.sessions.iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![1, 2]);
+        saved.delete_session(0);
+        assert_eq!(saved.index_of(2), Some(0));
+        assert_eq!(saved.index_of(1), None);
     }
 
     #[test]
@@ -329,19 +339,35 @@ mod tests {
             "What is 17 × 23?"
         );
         assert_eq!(
-            session_title(&"x".repeat(50)),
-            format!("{}…", "x".repeat(40))
+            session_title(&"x".repeat(60)),
+            format!("{}…", "x".repeat(48))
         );
     }
 
     #[test]
-    fn saved_state_round_trips_and_tolerates_missing_fields() {
-        let restored: Saved = serde_json::from_str(r#"{"model":"a.gguf"}"#).unwrap();
-        assert_eq!(restored.model, "a.gguf");
-        assert_eq!(restored.answer_tokens, 128);
-        let text = serde_json::to_string(&restored).unwrap();
-        let again: Saved = serde_json::from_str(&text).unwrap();
-        assert_eq!(again.chat_limit_mib, 16);
+    fn state_round_trips_through_a_file_and_tolerates_damage() {
+        let path = std::env::temp_dir().join(format!("rend-state-{}.json", std::process::id()));
+        let mut saved = Saved {
+            model: "a.gguf".into(),
+            ..Saved::default()
+        };
+        saved.active_session(1).turns.push(user("hi"));
+        saved.store(&path).unwrap();
+        let back = Saved::load(&path);
+        assert_eq!(back.model, "a.gguf");
+        assert_eq!(back.sessions[0].turns[0].text, "hi");
+        std::fs::write(&path, b"{ not json").unwrap();
+        assert_eq!(Saved::load(&path).answer_tokens, 128);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn old_files_without_ids_are_repaired() {
+        let mut saved: Saved =
+            serde_json::from_str(r#"{"sessions":[{"title":"x","updated":1,"turns":[]}]}"#).unwrap();
+        saved.repair();
+        assert_eq!(saved.sessions[0].id, 1);
+        assert_eq!(saved.next_id, 2);
     }
 
     #[test]
@@ -365,8 +391,8 @@ mod tests {
             machine: String::new(),
             detail: String::new(),
         };
-        assert_eq!((record.peak(), record.untracked()), (Some(10), 3));
+        assert_eq!(record.peak(), Some(10));
         record.enforced = false;
-        assert_eq!((record.peak(), record.untracked()), (Some(7), 0));
+        assert_eq!(record.peak(), Some(7));
     }
 }

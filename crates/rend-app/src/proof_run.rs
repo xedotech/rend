@@ -29,7 +29,6 @@ pub enum ProofEvent {
 pub struct ProofJob {
     pub rx: Receiver<ProofEvent>,
     pub cancel: Arc<AtomicBool>,
-    pub stage: String,
 }
 
 pub fn start(model: PathBuf, limit_mib: u32, machine: String) -> ProofJob {
@@ -42,11 +41,7 @@ pub fn start(model: PathBuf, limit_mib: u32, machine: String) -> ProofJob {
             let _ = tx.send(ProofEvent::Done(Box::new(record)));
         });
     }
-    ProofJob {
-        rx,
-        cancel,
-        stage: "Starting the test…".into(),
-    }
+    ProofJob { rx, cancel }
 }
 
 fn run(
@@ -281,10 +276,13 @@ pub fn summary(record: &ProofRecord) -> String {
     };
     let mut lines = vec![format!("Rend live Proof\n{verdict}")];
     if let Some(peak) = record.process_peak {
-        lines.push(format!("Whole process peak: {}", crate::theme::bytes(peak)));
+        lines.push(format!(
+            "Whole process peak: {}",
+            crate::format::bytes(peak)
+        ));
     }
     if let Some(peak) = record.owner_peak {
-        lines.push(format!("Rend's own count: {}", crate::theme::bytes(peak)));
+        lines.push(format!("Rend's own count: {}", crate::format::bytes(peak)));
     }
     if record.outcome == Outcome::Fit {
         if let Some(peak) = record.peak().filter(|p| *p > 0) {
@@ -297,7 +295,7 @@ pub fn summary(record: &ProofRecord) -> String {
     lines.push(format!(
         "Model: {} ({}), sha256 {}",
         record.model_name,
-        crate::theme::bytes(record.model_bytes),
+        crate::format::bytes(record.model_bytes),
         record.model_sha256
     ));
     lines.push(format!(

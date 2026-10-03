@@ -4,6 +4,9 @@ cd "$(dirname "$0")/.."
 target="${TARGET:-x86_64-pc-windows-gnu}"
 case "$target" in *windows*) ;; *) echo 'Windows target required' >&2; exit 1 ;; esac
 repo_root="$(pwd)"
+# The desktop binary embeds the built interface (crates/rend-app/ui/dist).
+[ -d crates/rend-app/ui/node_modules ] || npm ci --prefix crates/rend-app/ui
+npm run build --prefix crates/rend-app/ui
 # Separate Cargo target directories: Windows filesystems fold Rend.exe and
 # rend.exe even during compilation, before the final zip rename.
 CARGO_TARGET_DIR="$repo_root/target/rend-gui" cargo build --release --target "$target" -p rend-app

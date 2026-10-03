@@ -1,0 +1,175 @@
+@import "tailwindcss";
+
+/* Monochrome tokens. Grays carry hierarchy; green, red and amber appear
+   only as small status marks. Light is the base; `.dark` on <html> swaps. */
+:root {
+  --bg: #ffffff;
+  --side: #f9f9f9;
+  --raised: #f3f3f3;
+  --composer: #ffffff;
+  --line: #ececec;
+  --line-2: #dedede;
+  --text: #0a0a0a;
+  --text-2: #5d5d5d;
+  --text-3: #9a9a9a;
+  --invert: #0a0a0a;
+  --on-invert: #ffffff;
+  --sel: #efefef;
+  --hover: #f4f4f4;
+  --green: #16a34a;
+  --red: #dc2626;
+  --amber: #b7791f;
+  --m1: #0a0a0a;
+  --m2: #7a7a7a;
+  --m3: #c4c4c4;
+  --scrim: rgb(255 255 255 / 0.7);
+  color-scheme: light;
+}
+
+.dark {
+  --bg: #111111;
+  --side: #0b0b0b;
+  --raised: #1b1b1b;
+  --composer: #171717;
+  --line: #222222;
+  --line-2: #2e2e2e;
+  --text: #ededed;
+  --text-2: #a1a1a1;
+  --text-3: #6b6b6b;
+  --invert: #ededed;
+  --on-invert: #0a0a0a;
+  --sel: #1d1d1d;
+  --hover: #181818;
+  --green: #4ade80;
+  --red: #f87171;
+  --amber: #fbbf24;
+  --m1: #ededed;
+  --m2: #8a8a8a;
+  --m3: #444444;
+  --scrim: rgb(0 0 0 / 0.6);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-side: var(--side);
+  --color-raised: var(--raised);
+  --color-composer: var(--composer);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-invert: var(--invert);
+  --color-on-invert: var(--on-invert);
+  --color-sel: var(--sel);
+  --color-hover: var(--hover);
+  --color-ok: var(--green);
+  --color-bad: var(--red);
+  --color-warn: var(--amber);
+  --color-m1: var(--m1);
+  --color-m2: var(--m2);
+  --color-m3: var(--m3);
+  --color-scrim: var(--scrim);
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.5;
+  letter-spacing: -0.006em;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* Text people may want to copy stays selectable. */
+.selectable,
+textarea,
+input {
+  user-select: text;
+}
+
+/* Layered, so a component's own `outline-none` (text fields) still wins. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--text);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line-2);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.shimmer {
+  background: linear-gradient(90deg, var(--text-3) 0%, var(--text) 45%, var(--text-3) 70%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .shimmer {
+    animation: shimmer 2.2s linear infinite;
+  }
+  .caret {
+    animation: blink 1s steps(1) infinite;
+  }
+  .rise {
+    animation: rise 160ms ease-out;
+  }
+}
+@keyframes shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.hatch {
+  background: repeating-linear-gradient(135deg, var(--text-3) 0 1px, transparent 1px 3px);
+}
+
+input[type="range"] {
+  accent-color: var(--text);
+}

@@ -1,5 +1,8 @@
 /target/
 /dist/
+/crates/rend-app/ui/node_modules/
+/crates/rend-app/ui/dist/
+/crates/rend-app/gen/
 /models/
 *.gguf
 *.gguf.part

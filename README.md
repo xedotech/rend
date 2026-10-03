@@ -8,15 +8,21 @@ The founder has expanded that goal: an ordinary user with a lagging laptop shoul
 
 This tree is **an early prototype, not a shippable accelerator**. It measures an explicit worker-owned memory window and offers Linux advisory IO warming. It does not increase physical RAM, establish inference acceleration, or include a GPU backend. In this build environment, GenPerf and Silent Boost produced no reliable IO gain. A structural CM from a file scan cannot justify the canonical “roughly double effective compute scale” ambition.
 
-## Build (GUI requires Rust 1.95+; core/CLI require 1.91+)
+## Build (GUI requires Rust 1.95+ and Node 20+; core/CLI require 1.91+)
+
+The desktop app is Tauri 2 with a React interface in `crates/rend-app/ui`. Its binary embeds the built interface, so build that first:
 
 ```sh
+npm ci --prefix crates/rend-app/ui
+npm run build --prefix crates/rend-app/ui
 cargo test --workspace
 cargo run -p rend-cli -- proof capacity --plane both --input /path/to/local.gguf --budget-gib 0.0625 --json
 cargo run -p rend-cli -- ai --model /path/to/local.gguf --prompt 'Hello' --stream
 cargo run -p rend-app
 ./scripts/product-smoke.sh
 ```
+
+To work on the interface with live reload, run `npm run dev --prefix crates/rend-app/ui` and `cargo run -p rend-app --no-default-features`. The dev server alone (http://localhost:5173) runs on sample data in any browser; add `?fresh` for a first-run profile. Linux builds need WebKitGTK 4.1 (`libwebkit2gtk-4.1-dev`); Windows needs the WebView2 runtime, which Windows 11 includes.
 
 On Windows, Settings can fetch a pinned llama.cpp CPU engine on demand; the GUI's curated Qwen GGUF download is pinned to a publisher revision. Both full downloads check size and SHA-256 before use. A compatible manual `llama-completion.exe` or `llama-cli.exe` can also be supplied in `sidecar/`, or selected with `REND_LLAMA_CLI`. Manually selected GGUF files receive only a preliminary header check. These checks do not authenticate a signed publisher. Once a model and engine are local, preview chat and file-window Proof can run without a cloud call. Chat invokes an external engine and **does not** yet route tensor residency through SCF. A [local Windows engine test](docs/WINDOWS_ENGINE_VERIFICATION.md) produced a real answer. An optional [raw-text decoder experiment](docs/TEXT_PROBE_VERIFICATION.md) now pins the official tokenizer and streams two decoded tokens through Rend-owned windowed weights and retained KV. It matches the pinned engine for raw `!` but **diverges for `Hello`** and exceeds its owner setting in measured process working set. It remains outside the packaged CLI and is not a release decoder or model-fit result.
 
@@ -28,7 +34,7 @@ On Windows, Settings can fetch a pinned llama.cpp CPU engine on demand; the GUI'
 
 - `rend-core`: atomic budget, file and expert windows, KV spill, pacing, Proof, Linux advisory Boost and GenPerf.
 - `rend-cli`: explicit commands and guarded claims.
-- `rend-app`: six-view egui desktop app: guided setup (Start here), Chat with saved sessions, Models, live Proof under a memory limit, GenPerf and Settings. Set `REND_STATE_FILE` to keep a test or portable profile's saved state separate.
+- `rend-app`: Tauri desktop app with a React interface (`ui/`): a sidebar of chats, a composer-first Chat with a live memory panel, live Proof under a memory limit, Models, Launch an app (GenPerf), Settings and a Ctrl/⌘ K command palette. The Rust side (`src/commands.rs`) owns all state and work; the interface only renders it. Set `REND_STATE_FILE` to keep a test or portable profile's saved state separate.
 - `scripts`: source smoke, independent reader A/B and guarded packages.
 
 The full Windows workspace builds with Rust 1.98.1/MSVC and has passed default tests, strict Clippy and formatting; the current change's final gate is tracked in the [release checklist](docs/RELEASE_CHECKLIST.md). A pinned engine, curated Qwen Q3 model and preview chat produced a real local answer; the engine's separate process reached 613,883,904 bytes peak working set in one sampled run. This is not an enforced memory ceiling. The optional token-ID probe reserved 661,432 owned bytes but its process reached 5,173,248 bytes peak working set in a separate sampled run. The newer tokenizer-driven raw-text probe reserved 7,693,077 owned bytes under a 64 MiB setting while its process peaked at 72,130,560 bytes. The visible guide, Settings, Models and Proof were inspected earlier, and the release-profile preview GUI opened from an extracted zip on this Windows host. See the [Windows engine ledger](docs/WINDOWS_ENGINE_VERIFICATION.md), [Windows baseline](docs/WINDOWS_BUILD_VERIFICATION.md) and [raw-text ledger](docs/TEXT_PROBE_VERIFICATION.md). No model-fit, CAD/photo, thermal, gaming or GPU capacity claim has been validated.

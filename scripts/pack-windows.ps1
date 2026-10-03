@@ -9,6 +9,13 @@ Push-Location (Join-Path $PSScriptRoot '..')
 $stage = Join-Path (Get-Location) ('target/package-' + [guid]::NewGuid())
 try {
     if ($env:OS -ne 'Windows_NT') { throw 'A Windows host is required' }
+    # The desktop binary embeds the built interface (crates/rend-app/ui/dist).
+    if (-not (Test-Path crates/rend-app/ui/node_modules)) {
+        & npm ci --prefix crates/rend-app/ui
+        if ($LASTEXITCODE -ne 0) { throw 'Interface dependencies failed to install' }
+    }
+    & npm run build --prefix crates/rend-app/ui
+    if ($LASTEXITCODE -ne 0) { throw 'Interface build failed' }
     $cargoArgs = @('build', '--locked', '--workspace', '--jobs', "$Jobs")
     if ($Profile -eq 'release') { $cargoArgs += '--release' }
     & cargo @cargoArgs
@@ -20,15 +27,19 @@ try {
     @'
 Rend development preview -- not a release-verified capacity accelerator.
 Open Rend.exe for the desktop app; rend-cli.exe is the command-line tool.
-No model or engine is bundled. In the app, use Models to get the curated Qwen
-model and Settings > Get local engine to fetch the pinned Windows CPU engine.
-Both downloads check their pinned file size and SHA-256. The engine is an
-external llama.cpp preview path, not Rend-controlled memory residency.
+Rend.exe needs the Microsoft Edge WebView2 Runtime, which Windows 11 includes.
+No model or engine is bundled. In the app, open Models to download the curated
+Qwen model, and Settings > Engines > Install to fetch the pinned Windows CPU
+llama.cpp engine. Both downloads check their pinned size and SHA-256.
+The llama.cpp engine runs as a separate process; Rend does not manage its memory.
+The built-in Rend engine runs Qwen2 models inside a memory limit, slowly
+(seconds per token). Proof answers a short prompt in a separate process under
+a Windows Job Object memory cap and reports the whole-process peak.
 You can instead supply a trusted compatible llama-completion.exe or
 llama-cli.exe in sidecar/ with its required DLLs, or set REND_LLAMA_CLI.
 Manually selected model files receive only a preliminary GGUF header check.
-Proof measures a bounded file window, not live model fit. VRAM is unsupported.
-Silent Boost on Windows and verified paid licensing are not implemented.
+Graphics memory (VRAM) is unsupported. Silent Boost on Windows and verified
+paid licensing are not implemented.
 '@ | Set-Content "$stage/START_HERE.txt"
     'Optional manual engine: place a trusted compatible llama-completion.exe or llama-cli.exe and its required DLLs here. The app can fetch its pinned Windows CPU engine on demand from Settings.' |
         Set-Content "$stage/sidecar/README.txt"

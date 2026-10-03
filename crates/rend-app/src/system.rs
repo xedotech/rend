@@ -24,17 +24,6 @@ impl Machine {
         }
     }
 
-    pub fn ram_text(&self) -> String {
-        match self.ram_bytes {
-            Some(bytes) => format!(
-                "{:.0} GB ({:.1} GiB usable)",
-                (bytes as f64 / 1e9).round(),
-                bytes as f64 / 1_073_741_824.0
-            ),
-            None => "Unknown".into(),
-        }
-    }
-
     pub fn summary(&self) -> String {
         let ram = self
             .ram_bytes
@@ -219,18 +208,6 @@ pub fn now() -> u64 {
         .unwrap_or(0)
 }
 
-/// "Just now", "12 min ago", "3 h ago", "Yesterday", "4 days ago".
-pub fn ago(when: u64, now: u64) -> String {
-    let seconds = now.saturating_sub(when);
-    match seconds {
-        0..=59 => "Just now".into(),
-        60..=3_599 => format!("{} min ago", seconds / 60),
-        3_600..=86_399 => format!("{} h ago", seconds / 3_600),
-        86_400..=172_799 => "Yesterday".into(),
-        _ => format!("{} days ago", seconds / 86_400),
-    }
-}
-
 pub fn documents_dir() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
@@ -240,15 +217,6 @@ pub fn documents_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn relative_times_read_plainly() {
-        assert_eq!(ago(100, 100), "Just now");
-        assert_eq!(ago(0, 125), "2 min ago");
-        assert_eq!(ago(0, 7_300), "2 h ago");
-        assert_eq!(ago(0, 90_000), "Yesterday");
-        assert_eq!(ago(0, 400_000), "4 days ago");
-    }
 
     #[test]
     fn this_machine_reports_cores() {

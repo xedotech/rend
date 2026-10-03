@@ -2,10 +2,10 @@
 //! (inside the app, counted by a budget tracker) or an external llama.cpp
 //! executable (a separate process whose memory Rend does not manage).
 
+use crate::format::bytes;
 use crate::store::Role;
 use crate::system;
-use crate::theme::bytes;
-use rend_core::budget::{BudgetTracker, Material, MemoryPlane};
+use rend_core::budget::{BudgetTracker, MemoryPlane};
 use rend_core::{gguf_bpe::GgufBpe, quant_window, qwen_window};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -31,51 +31,7 @@ pub struct ChatRun {
     pub stop: Arc<AtomicBool>,
     pub tracker: Option<Arc<BudgetTracker>>,
     pub role: Role,
-    pub session: usize,
-    pub text: String,
-    pub tokens: usize,
-    pub prompt_read: (usize, usize),
     pub started: Instant,
-}
-
-/// What the last Rend-engine answer held, for the chat's memory panel.
-#[derive(Clone, Copy, Default)]
-pub struct AnswerStats {
-    pub limit: u64,
-    pub peak: u64,
-    pub now: u64,
-    pub weights: u64,
-    pub kv: u64,
-    pub activations: u64,
-    pub tokens: usize,
-    pub seconds: f64,
-    pub running: bool,
-}
-
-impl ChatRun {
-    pub fn request_stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(child) = &self.child {
-            if let Ok(mut process) = child.lock() {
-                let _ = process.kill();
-            }
-        }
-    }
-
-    pub fn stats(&self) -> Option<AnswerStats> {
-        let tracker = self.tracker.as_ref()?;
-        Some(AnswerStats {
-            limit: tracker.limit_bytes(),
-            peak: tracker.peak(),
-            now: tracker.current(),
-            weights: tracker.peak_by_material(Material::Weights),
-            kv: tracker.peak_by_material(Material::Kv),
-            activations: tracker.peak_by_material(Material::Activations),
-            tokens: self.tokens,
-            seconds: self.started.elapsed().as_secs_f64(),
-            running: true,
-        })
-    }
 }
 
 pub fn duration(elapsed: Duration) -> String {
@@ -93,7 +49,6 @@ pub fn start_rend(
     prompt: String,
     max_tokens: usize,
     limit_bytes: u64,
-    session: usize,
 ) -> Result<ChatRun, String> {
     let tracker = Arc::new(
         BudgetTracker::new(MemoryPlane::Dram, limit_bytes)
@@ -126,10 +81,6 @@ pub fn start_rend(
         stop,
         tracker: Some(tracker),
         role: Role::RendEngine,
-        session,
-        text: String::new(),
-        tokens: 0,
-        prompt_read: (0, 0),
         started: Instant::now(),
     })
 }
@@ -218,7 +169,6 @@ pub struct ExternalRequest {
     pub temperature: f32,
     pub context: u32,
     pub batch: u32,
-    pub session: usize,
 }
 
 /// Starts the external llama.cpp engine as a separate process.
@@ -328,10 +278,6 @@ pub fn start_external(request: ExternalRequest) -> Result<ChatRun, String> {
         stop,
         tracker: None,
         role: Role::External,
-        session: request.session,
-        text: String::new(),
-        tokens: 0,
-        prompt_read: (0, 0),
         started: Instant::now(),
     })
 }
@@ -385,7 +331,6 @@ mod tests {
             temperature: 0.0,
             context: 512,
             batch: 32,
-            session: 0,
         })
         .err()
         .unwrap();
