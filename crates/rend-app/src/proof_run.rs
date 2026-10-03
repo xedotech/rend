@@ -98,6 +98,8 @@ fn run(
         "--engine",
         "rend",
         "--raw",
+        "--temp",
+        "0",
         "--budget-mib",
         &limit,
         "--model",

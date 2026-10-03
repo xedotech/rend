@@ -344,6 +344,8 @@ pub fn chip(ui: &mut Ui, p: &Palette, text: &str, tone: Tone) -> Response {
     let dot = tone != Tone::Neutral;
     let width = galley.size().x + 18.0 + if dot { 12.0 } else { 0.0 };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::hover());
+    // Painted text is invisible to screen readers unless the widget says it.
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     let painter = ui.painter();
     painter.rect_stroke(
         rect,
@@ -591,7 +593,7 @@ pub fn bytes(b: u64) -> String {
     }
     if unit == 0 {
         format!("{b} B")
-    } else if value < 10.0 {
+    } else if value < 10.0 && (value * 10.0).round() % 10.0 != 0.0 {
         format!("{value:.1} {}", UNITS[unit])
     } else {
         format!("{value:.0} {}", UNITS[unit])
@@ -734,11 +736,15 @@ pub fn gauge(ui: &mut Ui, p: &Palette, g: &Gauge) {
             p.muted,
         );
     }
-    response.on_hover_text(format!(
-        "Peak {} of a {} limit",
-        bytes(g.peak),
-        bytes(g.limit)
-    ));
+    let summary = if g.over {
+        format!("Over the {} limit", bytes(g.limit))
+    } else {
+        format!("Peak {} of a {} limit", bytes(g.peak), bytes(g.limit))
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, true, &summary)
+    });
+    response.on_hover_text(summary);
 }
 
 /// One slice of a memory breakdown.
@@ -827,6 +833,7 @@ mod tests {
         assert_eq!(bytes(1536), "1.5 KiB");
         assert_eq!(bytes(7_654_321), "7.3 MiB");
         assert_eq!(bytes(16 * 1024 * 1024), "16 MiB");
+        assert_eq!(bytes(8 * 1024 * 1024), "8 MiB");
         assert_eq!(bytes(432_041_824), "412 MiB");
     }
 }

@@ -202,7 +202,12 @@ fn rend_decode(
             String::from_utf8_lossy(&pending).into_owned(),
         ));
     }
-    Ok(result.token_ids.len())
+    // Count what was written, not the end-of-text marker.
+    Ok(result
+        .token_ids
+        .iter()
+        .filter(|id| Some(**id) != eos)
+        .count())
 }
 
 pub struct ExternalRequest {

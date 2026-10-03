@@ -675,11 +675,19 @@ impl RendApp {
             .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                // The message wraps in the width left of Dismiss, so it never
+                // runs under the button, and the bar is only as tall as its text.
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&text).color(p.ink));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        dismiss = theme::ghost(ui, p, "Dismiss").clicked();
-                    });
+                    let width = (ui.available_width() - 84.0).max(120.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(width);
+                            ui.add(egui::Label::new(RichText::new(&text).color(p.ink)).wrap());
+                        },
+                    );
+                    dismiss = theme::ghost(ui, p, "Dismiss").clicked();
                 });
             });
         if dismiss {

@@ -115,7 +115,7 @@ impl RendApp {
                         theme::help(
                             ui,
                             p,
-                            "Runs Qwen2 models inside a memory limit. Slow: about 5 s per token.",
+                            "Runs Qwen2 models inside a memory limit. Slow: a few seconds per token.",
                         );
                         ui.separator();
                         let engine = library::external_engine(&self.saved.external_engine);

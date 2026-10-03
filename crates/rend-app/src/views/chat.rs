@@ -12,12 +12,13 @@ use std::path::Path;
 
 const SUGGESTIONS: [&str; 3] = [
     "In one sentence, what does a memory limit do?",
-    "What is 17 × 23?",
+    "Name three planets in our solar system.",
     "Write a haiku about a small computer.",
 ];
 
 const LIMITS_MIB: [u32; 5] = [8, 16, 32, 64, 128];
 const RENAME_ID: &str = "chat_rename_text";
+const COMPOSER_ID: &str = "chat_composer_text";
 
 impl RendApp {
     pub(crate) fn chat_side_panels(&mut self, ui: &mut Ui, p: &Palette) {
@@ -102,9 +103,10 @@ impl RendApp {
                                 };
                                 // Leave room for the menu button so the row never
                                 // grows past the panel.
-                                ui.add_sized(
-                                    [(ui.available_width() - 44.0).max(40.0), 18.0],
-                                    Label::new(title).truncate(),
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2((ui.available_width() - 44.0).max(40.0), 18.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| ui.add(Label::new(title).truncate()),
                                 );
                                 ui.menu_button("···", |ui| {
                                     if ui.button("Rename").clicked() {
@@ -401,7 +403,7 @@ impl RendApp {
                 ui.label(RichText::new("Ask anything").font(theme::strong(20.0)).color(p.ink));
                 ui.label(
                     RichText::new(match self.saved.engine {
-                        EngineChoice::Rend => "The Rend engine answers each question on its own and reads it one word-piece at a time, about 5 seconds each. Expect a few minutes per answer.",
+                        EngineChoice::Rend => "The Rend engine answers each question on its own and reads it one word-piece at a time, a few seconds each. Expect a minute or more per answer. It's a small model, so check facts and arithmetic.",
                         EngineChoice::External => "Answers come from the external engine on this PC. Nothing is sent online.",
                     })
                     .color(p.ink2),
@@ -415,6 +417,9 @@ impl RendApp {
             });
             if let Some(text) = chosen {
                 self.prompt = text.into();
+                // Enable Send right away and let Enter send the suggestion.
+                ui.memory_mut(|m| m.request_focus(egui::Id::new(COMPOSER_ID)));
+                ui.ctx().request_repaint();
             }
             return;
         }
@@ -457,7 +462,7 @@ impl RendApp {
     }
 
     fn composer(&mut self, ui: &mut Ui, p: &Palette) {
-        let id = egui::Id::new("chat_composer_text");
+        let id = egui::Id::new(COMPOSER_ID);
         let focused = ui.memory(|m| m.has_focus(id));
         let mut send = focused && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
         let busy = self.busy();
@@ -493,7 +498,7 @@ impl RendApp {
             self.saved.answer_tokens
         );
         if self.saved.engine == EngineChoice::Rend {
-            hint.push_str(" · about 5 s per token");
+            hint.push_str(" · a few seconds per token");
         }
         ui.label(RichText::new(hint).size(12.0).color(p.muted));
         if stop {

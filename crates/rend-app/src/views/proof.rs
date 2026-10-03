@@ -470,7 +470,14 @@ fn measured_card(
             ui,
             p,
             &[
-                ("Test", format!("Live answer, {} tokens", record.tokens)),
+                (
+                    "Test",
+                    if record.tokens == 0 {
+                        "Stopped before the first token".into()
+                    } else {
+                        format!("Live answer, {} tokens", record.tokens)
+                    },
+                ),
                 (
                     "Limit",
                     if record.enforced {
@@ -493,7 +500,14 @@ fn measured_card(
                         .map(theme::bytes)
                         .unwrap_or_else(|| "–".into()),
                 ),
-                ("Time", format!("{:.0} s", record.seconds)),
+                (
+                    "Answer time",
+                    if record.seconds > 0.0 {
+                        format!("{:.0} s", record.seconds)
+                    } else {
+                        "–".into()
+                    },
+                ),
                 ("Model", name),
                 ("Fingerprint", fingerprint),
                 ("This PC", record.machine.clone()),

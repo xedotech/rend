@@ -31,7 +31,14 @@ The normative target is the [founder's original prompt](FOUNDER_MASTER_PROMPT.md
   - strict Clippy and formatting;
   - each view opened with example saved state on one Windows 11 PC.
 
-  Not done: a live Proof or Rend-engine chat with a real model after this change, the optional `tensor-probe` build, Linux and macOS runs of this change, clean-host and novice testing.
+  **Live run, same day:** on this 8 GB, 4-core PC, the release app was driven through its accessibility tree with the verified Qwen Q3 model (see [desktop evidence](evidence/2026-10-03-desktop/README.md)):
+  - Rend-engine chat answered in the app.
+  - Proof fit a Windows-enforced 16 MiB limit (whole-process peak 10.3 MiB, Rend's count 0.93 MiB).
+  - Proof at 8 MiB was reported as "Didn't fit".
+  - Enter, Esc and Ctrl+N worked from the keyboard.
+  - Chats and setup progress survived restarts.
+
+  Not done: the external engine in the new app, the optional `tensor-probe` build, the packaged zip on a clean host, Linux and macOS GUIs, a real screen reader, and novice testing.
 - [ ] Full desktop workspace build/lint/tests on Linux; clean-host verification on both platforms.
 - [ ] GUI launches on clean Linux and Windows; model download → chat → Proof manually tested.
 - [ ] Novices complete guided install → model → engine → chat → Proof without a terminal, can explain what Proof measured, and can recover from no-gain/error states; see `BEGINNER_UX.md`.

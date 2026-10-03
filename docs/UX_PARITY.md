@@ -11,14 +11,14 @@ The founder requires beginner-first use, from first launch through a local resul
 - **GenPerf** passes the chosen file to the app.
 - **Settings** covers theme, text size, answer length, engine files, Silent Boost and the unverified license.
 
-The new app compiles, passes its unit tests, and each view was opened with example saved state on one Windows 11 PC. That is not a live-model, clean-host or novice result.
+The new app compiles and passes its unit tests. On one 8 GB Windows 11 PC, the release app completed model selection, a Rend-engine chat and a live Proof with the verified model (see the [desktop evidence](evidence/2026-10-03-desktop/README.md)). That is not a clean-host or novice result.
 
 Missing before parity with polished runners:
 
-- a live Proof and Rend-engine chat exercised with a real model after this redesign;
+- the external engine exercised in the new app;
 - richer model metadata and memory guidance for more than one curated model;
 - tray integration and live MoE Proof;
-- verified screen-reader semantics (AccessKit is enabled but untested);
+- a real screen-reader user (AccessKit exposes the controls with names, checked through UI Automation);
 - installation on Linux and macOS for this change;
 - clean-machine novice QA.
 

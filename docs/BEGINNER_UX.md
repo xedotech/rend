@@ -52,6 +52,11 @@ On clean Linux and Windows installs, give several novice users (target five, inc
 - **Every view** has designed empty, error, unsupported and no-gain states.
 - **Keyboard:** Ctrl+1–6, Ctrl+N, Ctrl+O, Enter to send, Shift+Enter for a new line and Esc to stop, plus text size, dark/light/system themes and visible focus rings on custom widgets.
 
-This redesign compiles, passes its unit tests, and each view was opened with example saved state on one Windows 11 PC. No model was present on that PC, so a live Proof and a Rend-engine chat were not exercised in this pass. Screen-reader semantics are enabled through AccessKit but unverified. The paragraph below describes the earlier preview.
+This redesign compiles and passes its unit tests. On one 8 GB Windows 11 PC, the release app was then driven through its accessibility tree with the verified model (see the [desktop evidence](evidence/2026-10-03-desktop/README.md)):
+- choose the model, get a Rend-engine chat answer, run Proof (fit at 16 MiB, didn't fit at 8 MiB);
+- keyboard send, stop and new chat;
+- state restored after a restart.
+
+AccessKit exposes the controls with their names, but no screen-reader user has tried it. That run was on the build PC, not a clean host, and the external engine wasn't exercised. The paragraph below describes the earlier preview.
 
 Earlier source contained five modes and a four-step explanatory onboarding guide with simple empty-state actions. The Windows GUI compiles and its visible guide, Settings, Models and Proof were inspected on one build PC. The curated Qwen model and pinned Windows CPU engine each passed full size/SHA-256 download checks; headless desktop-backend tests streamed real answers and stopped a worker (see [engine verification](WINDOWS_ENGINE_VERIFICATION.md)). The Settings action can now fetch the engine on demand. This does **not** establish a complete beginner journey: visible Chat Send, keyboard accessibility, scalable text, clean-host setup and novice comprehension have not passed. The guide saves a marker when closed, but its current step is not restored after interruption and Close does not verify setup; native file dialogs and persistent chat history are missing, and text appeared small/tightly spaced. Do not mark the beginner journey complete from source, automated backend tests or a single operator inspection.

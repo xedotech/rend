@@ -172,7 +172,7 @@ impl RendApp {
                     EngineChoice::Rend if kind.is_some_and(|k| k.is_model() && !k.runs_in_rend()) => {
                         "This model needs the external engine. Rend's own engine runs Qwen2 models only.".into()
                     }
-                    EngineChoice::Rend => "Rend engine, built in. Slow, about 5 seconds per word, but it stays inside a memory limit you set.".into(),
+                    EngineChoice::Rend => "Rend engine, built in. Slow, a few seconds per word, but it stays inside a memory limit you set.".into(),
                     EngineChoice::External => match library::external_engine(&self.saved.external_engine) {
                         Some(path) => format!(
                             "External engine: {}. Faster, but its memory isn't managed by Rend.",

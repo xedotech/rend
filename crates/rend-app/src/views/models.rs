@@ -302,7 +302,7 @@ impl RendApp {
                         theme::help(
                             ui,
                             p,
-                            "Measured 24–25 Sep 2026. The Rend engine is far slower: about 5 s per token.",
+                            "Measured 24–25 Sep 2026. The Rend engine is far slower: a few seconds per token.",
                         );
                     });
                 },
