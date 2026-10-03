@@ -57,9 +57,32 @@ These runs found defects that were fixed in the same branch:
 - A suggestion that didn't enable Send until the next input event.
 - "0 tokens" and "0 s" shown for a run that stopped before answering.
 
+## External engine and a matched memory comparison
+
+**Install.** Settings → "Get llama.cpp (19 MB, verified)" downloaded the pinned `llama-b11160-bin-win-cpu-x64.zip`, verified it and installed it. Settings then showed "Ready · llama-completion.exe".
+
+**Chat.** With the external engine selected, "Name three planets in our solar system." was answered in 4.3 s, labeled "llama.cpp · external" and "memory not managed by Rend" ([screenshot](app-chat-external-engine.png)).
+
+**Live tests.** `cargo test -p rend-app -- --ignored external_engine` passed both tests: a labeled streamed answer, and Stop with cleanup.
+
+**Matched comparison.** Same model, raw prompt "The capital of France is", 4 new tokens, greedy, each process under `rend perf-launch --cap-mib N` (Windows Job Object, kernel peak commit):
+
+| Engine | Cap | Exit | Peak commit | Wall | Output | Log |
+| --- | --- | --- | --- | --- | --- | --- |
+| llama.cpp b11160 (`-c 512 -b 32 -no-cnv`) | 2048 MiB | 0 | 323,096,576 B | 1.7 s | " Paris. It is" | [log](ab-llama-cpp-b11160-cap-2048.log) |
+| Rend engine (`--budget-mib 2048`) | 2048 MiB | 0 | 10,866,688 B | 13.2 s | " Paris, and it" | [log](ab-rend-engine-cap-2048.log) |
+| llama.cpp b11160 | 16 MiB | 1 | 15,998,976 B (at the cap) | 0.4 s | none | [log](ab-llama-cpp-b11160-cap-16.log) |
+| Rend engine (`--budget-mib 16`) | 16 MiB | 0 | 10,895,360 B | 13.8 s | " Paris, and it" | [log](ab-rend-engine-cap-16.log) |
+
+What this run shows:
+- Under the same enforced limit, the external engine could not start at 16 MiB, while Rend's engine completed the task.
+- Rend's peak commit was about 30× lower, and it was about 8× slower.
+- This is one prompt on one machine, with 4 tokens.
+
+One open question: the two greedy outputs diverge after " Paris". `BENCHMARKS.md` (25 Sep) reports greedy parity on this prompt. This run used `-c 512 -b 32` for llama.cpp; the cause of the difference is not investigated here.
+
 ## Not covered here
 
-- The external llama.cpp engine. It needs the separate 18.6 MB engine download, which wasn't part of this run.
 - The packaged zip and a clean host.
 - Linux and macOS GUIs.
 - A real screen reader.

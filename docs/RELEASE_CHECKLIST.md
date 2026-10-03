@@ -38,7 +38,14 @@ The normative target is the [founder's original prompt](FOUNDER_MASTER_PROMPT.md
   - Enter, Esc and Ctrl+N worked from the keyboard.
   - Chats and setup progress survived restarts.
 
-  Not done: the external engine in the new app, the optional `tensor-probe` build, the packaged zip on a clean host, Linux and macOS GUIs, a real screen reader, and novice testing.
+  The external engine was also covered:
+  - The pinned llama.cpp engine installed from Settings and answered in Chat.
+  - Both live external-engine tests passed.
+  - **Matched comparison** under the same Job Object: at 2048 MiB, llama.cpp peaked at 323 MB committed versus Rend's 10.9 MB (Rend about 8× slower). At 16 MiB, llama.cpp could not start while Rend completed.
+  - The two greedy outputs diverged after " Paris", contrary to the 25 Sep parity note; not yet investigated.
+  - This is one prompt on one machine, not the SCF release decoder or a WAI result.
+
+  Not done: the optional `tensor-probe` build, the packaged zip on a clean host, Linux and macOS GUIs, a real screen reader, and novice testing.
 - [ ] Full desktop workspace build/lint/tests on Linux; clean-host verification on both platforms.
 - [ ] GUI launches on clean Linux and Windows; model download → chat → Proof manually tested.
 - [ ] Novices complete guided install → model → engine → chat → Proof without a terminal, can explain what Proof measured, and can recover from no-gain/error states; see `BEGINNER_UX.md`.

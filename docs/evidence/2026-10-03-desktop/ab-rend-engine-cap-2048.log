@@ -1,0 +1,5 @@
+rend engine: cap 2048 MiB, exit 0, wall 13.2 s, kernel peak commit 10,866,688 B, output [Paris, and it]
+--- stderr (tail) ---
+Rend engine (experimental): 4 tokens in 9.3s (0.43 tok/s), KV 98304 bytes, owner peak 972784 bytes. Scalar row-window decode; enforcement composes via `perf-launch --cap-mib`.
+rend-stats tokens=4 seconds=9.309 owner_peak=972784 limit=2147483648 weights=262144 kv=98304 activations=612336
+rend perf-launch: kernel peak committed 10866688 bytes under 2147483648-byte Job Object commit cap; elapsed 13.101s
