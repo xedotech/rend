@@ -1,0 +1,6 @@
+<think>
+Okay, the user just said "Say hi". I need to respond
+rend-token-ids [151667, 198, 32313, 11, 279, 1196, 1101, 1053, 330, 45764, 15588, 3263, 358, 1184, 311, 5889]
+rend-matvec-stats calls=7666 total_ms=23097.4
+Rend engine (experimental): 16 tokens in 26.7s (0.60 tok/s), prompt 10 tokens in 10.5s (0.95 tok/s), decode 15 tokens in 16.1s (0.93 tok/s), KV 3686400 bytes, owner peak 4307624 bytes. AVX2/mmap row-parallel decode (scalar fallback); enforcement composes via `perf-launch --cap-mib`.
+rend-stats tokens=16 seconds=26.665 prompt_s=10.516 decode_s=16.149 decode_toks=0.93 owner_peak=4307624 limit=67108864 weights=0 kv=3686400 activations=621224

@@ -174,3 +174,56 @@ Honest comparison: on this 1.7B model Rend decodes at ~3.0 tok/s vs
 llama.cpp's ~6.1 tok/s — roughly half. Owner peak (3.5 MB) is honest:
 KV alone is 2.87 MB at 16 tokens on a 2048-embd/28-layer model;
 mapped weights remain page-cache backed, exactly as with Qwen2.
+
+## Follow-up 2: Qwen3-4B Q4_K_M — "divergence" resolved as prompt-format mismatch
+
+Third model: `%LOCALAPPDATA%\Rend\models\Qwen3-4B-Q4_K_M.gguf`
+(2,497,280,256 bytes, 398 tensors, `general.architecture = qwen3`,
+"Qwen3 4B Instruct Awq" conversion, embd 2560, ffn 9728, 36 layers,
+32 query heads / 8 KV heads — GQA ratio 4, head_dim 128 via
+`key_length`; Q4_K (type 12) for Q/K/O/gate/up, Q6_K (type 14) for
+attn_v + ffn_down + tied token_embd — this is the first model where
+`heads*head_dim` (4096) differs from `embedding` (2560)).
+
+Reported symptom: `rend ai --engine rend --prompt "Say hi" --raw`
+yielded grammatical but wrong-looking text (`to the new year…`),
+while `llama-completion -p "Say hi"` yielded the think-mode reply.
+
+Bisection (all artifacts beside this file):
+
+| probe | Rend | llama.cpp reference |
+|-------|------|---------------------|
+| single token 45764, position 0 (`probe layer-trace` vs C-ABI `llama_decode`) | argmax **87** @ 13.41 | argmax **87** @ 13.373 (`ref-4b-t45764.json`, `rend-4b-t45764.json`) |
+| raw sequence [45764,15588], position 1 (`probe sequence` vs C-ABI) | argmax **311** @ 21.663 | argmax **311** @ 21.635 (`ref-4b-seq2.json`) |
+| templated 10-token prompt, position 9 (vs C-ABI) | first generated token **151667** | argmax **151667** (`ref-4b-templated.json`) |
+| templated `--max-tokens 16` (`ai` vs `llama-completion`) | `<think>\nOkay, the user just said "Say hi". I need to respond` | **byte-identical** (`qwen3-4b-16-templated.txt`, `qwen3-4b-16-llamacpp.txt`) |
+
+Root cause of the report: `llama-completion` **auto-applies the
+model's built-in chat template** to `-p` input when the GGUF carries
+one (its prompt echo shows the im_start scaffold), while
+`rend ai --raw` feeds the bare two-token text. Different prompts,
+different correct outputs: Rend's raw-mode argmax (311, " to") is
+exactly what llama.cpp's own decoder produces for those tokens —
+verified through the engine's C ABI (`llama_decode`), not through the
+templating CLI. With the template applied on both sides, Rend's
+16-token output is byte-identical to the engine's.
+
+No decoder defect existed: the GQA ratio-4 / `heads*head_dim != embd`
+geometry, the Q4_K-heavy tensor mix, and the Q6_K attn_v/ffn_down path
+were already correct — the earlier per-arch config work
+(`key_length`, `q_width()`, `head/repeat` KV mapping) handled all of
+it. The remaining ~0.03 argmax-logit gap (21.663 vs 21.635) is the
+documented accumulation-ordering residual, not a divergent token.
+
+Speed on the 4B: 16 tok / ~24–27 s (decode ~0.9–1.1 tok/s,
+prompt ~1.0 tok/s, owner peak 4,307,624 B — KV 3.69 MB + activations
+on a 2560-embd/36-layer model). Slower per token than the 1.7B, as
+expected for 2.7× the weight bytes on this bandwidth-bound machine.
+A user-visible footgun does remain: `rend ai --raw` and the external
+engine's templated `-p` are silently different prompt semantics —
+worth a hint in the CLI help, no silent template changes.
+
+Regression re-verified after the 4B checks (no code changed):
+Qwen2.5-0.5B still emits `[9707, 0, 2585, 646, 358, 1492, 498, 3351,
+30, 151645]`; Qwen3-1.7B still emits `[151667, 198, 32313, 11, 279,
+1196, 1053, 330, …]`; `cargo test -p rend-core` 48/48 green.
