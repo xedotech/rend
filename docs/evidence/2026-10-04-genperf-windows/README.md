@@ -65,3 +65,19 @@ priority ratio is a CPU-share measurement, not a promise of faster app
 loads; read-ahead showed no end-to-end win here — both are mechanisms with
 measured behavior, not guaranteed gains. No claim about games, FPS,
 battery, or other machines.
+
+## 2026-10-04 follow-up — Windows Silent Boost (power-plan assist)
+
+`rend silent-boost` on Windows is now real and reversible: `start` saves
+the active scheme GUID to `boost.winplan` and calls `PowerSetActiveScheme`
+(High performance); `stop` restores the saved plan; `status` reports the
+state file rather than guessing. `bench` times a fixed single-threaded
+CPU probe OFF → ON → restore.
+
+Three bench passes on this host (i5-7300U, AC power, Balanced → High
+performance): 1.424→1.328 s (1.072×), 1.599→1.541 s (1.038×), 1.427→1.351 s
+(1.057×). A small, consistent gain — the plan change is real and measured,
+but on an AC-powered desktop-class workload it is modest; battery or
+thermally throttled machines are where it should matter more. Honest
+verdict printed either way. `powercfg /getactivescheme` confirmed the
+switch and the restore on this PC.
