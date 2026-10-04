@@ -80,12 +80,12 @@ export function SettingsView() {
                 <Row title="llama.cpp memory" help="A shorter context uses less memory.">
                   <Seg label="llama.cpp memory" value={s.less_memory} options={[[true, "Less memory"], [false, "Balanced"]]} onChange={(less_memory) => patch({ less_memory })} />
                 </Row>
-                <Row title="Chat memory window" help="llama.cpp only. How much of the conversation it can see at once — bigger remembers more history and uses more RAM.">
+                <Row title="Chat memory window" help="llama.cpp only. How much of the conversation it can see at once — bigger remembers more history and uses more RAM. 32k on a 4B model alone needs ~5 GB of RAM.">
                   <Seg
                     mono
                     label="Chat memory window"
                     value={s.chat_ctx || (s.less_memory ? 2048 : 4096)}
-                    options={[[2048, "2,048"], [4096, "4,096"], [8192, "8,192"], [16384, "16,384"]]}
+                    options={[[2048, "2,048"], [4096, "4,096"], [8192, "8,192"], [16384, "16,384"], [32768, "32,768"]]}
                     onChange={(chat_ctx) => patch({ chat_ctx })}
                   />
                 </Row>
