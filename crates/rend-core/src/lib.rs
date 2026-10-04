@@ -4,6 +4,7 @@ pub mod genperf;
 pub mod gguf_bpe;
 pub mod gguf_index;
 pub mod license;
+pub mod mesh_upscale;
 pub mod models;
 pub mod paths;
 pub mod proof;

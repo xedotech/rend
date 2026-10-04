@@ -35,6 +35,7 @@ A second scripted external-engine run measured a 613,978,112-byte child peak and
 | WAI | Null | Requires declared work units/time/concurrency | No |
 | Expert hot set | Unit test passed: 3 tiny files, 2 hot under 8-byte ceiling | Real disk files, bounded cache | No decode claim |
 | GenPerf A/B | Initial 0.931×; synced repeat 1.013× (OFF 0.1444 s; ON 0.1425 s) | 64 MiB random file, 6 alternating independent-reader pairs, DONTNEED hint; repeat added fsync, Linux overlay FS | **No reliable gain**; no CAD/photo claim |
+| Heightfield upscale | Window and full elapsed times overlap (about 0.12–0.13 s). Window owner peak 36,856 bytes versus full 47,161,348 bytes. Full aborts under a 32 MiB virtual cap; window completes | 1,536 grid, factor 2, three runs, Blender 4.0.2 STL import of a smaller grid | Capacity for this grid only. No viewport FPS or reliable speedup |
 | Silent Boost A/B | Instrumented exact-file repeat **1.027×** (OFF 0.1666 s; ON 0.1622 s); earlier exact-file repeat 0.855× | 64 MiB file, 6 alternating independent-reader pairs, opt-in daemon; ON status confirmed it advised the exact watched file | **No reliable gain** on this VM; trial spread exceeds difference |
 | ffmpeg CPU encode | **0.993× NO GAIN** (OFF 2.4643 s; ON 2.4806 s) | 4 alternating pairs; 60 frames, 512×512 random raw YUV420P input, libx264 medium, null output, advisory prefetch | Negative control on this VM only |
 
