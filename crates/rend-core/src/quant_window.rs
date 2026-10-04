@@ -251,16 +251,6 @@ impl RowJob {
             }
             let start = chunk * self.chunk_rows;
             let end = (start + self.chunk_rows).min(self.flat_rows);
-            // Bulk-prefetch this chunk, then the *next* chunk's encoded
-            // range while this one computes; hides page-fault latency on
-            // cold or evicted pages.
-            if let Some(m) = &self.map {
-                self.prefetch_rows(m, start, end, 24 << 20);
-                if end < self.flat_rows {
-                    let ahead_end = (end + self.chunk_rows).min(self.flat_rows);
-                    self.prefetch_rows(m, end, ahead_end, 8 << 20);
-                }
-            }
             let mut row = start;
             while row < end {
                 // SAFETY: cancel pointer is alive for the job (join).
@@ -323,21 +313,6 @@ impl RowJob {
             t += 1;
         }
         (t, flat - self.row_starts[t])
-    }
-
-    /// Prefetches the encoded byte ranges of flat rows `start..end`, which
-    /// may span tensors.
-    fn prefetch_rows(&self, m: &crate::mmap::MappedFile, start: usize, end: usize, cap: usize) {
-        for (t, tr) in self.tensors.iter().enumerate() {
-            let t_start = self.row_starts[t];
-            let t_end = t_start + tr.rows;
-            let lo = start.max(t_start);
-            let hi = end.min(t_end);
-            if lo < hi {
-                let off = tr.tensor.offset + (lo - t_start) as u64 * tr.row_bytes as u64;
-                m.prefetch(off, ((hi - lo) * tr.row_bytes).min(cap));
-            }
-        }
     }
 
     /// Rows `flat..flat + 4` through the four-row kernel: single-position
@@ -705,6 +680,14 @@ impl WindowModel {
             outputs.push(out);
             leases.push(lease);
         }
+        // Off-thread read-ahead of every row this call will touch: cold or
+        // evicted pages start arriving now, and compute never waits on the
+        // hint itself.
+        if let Some(m) = &self.map {
+            for tr in &tensor_rows {
+                m.prefetch_async(tr.tensor.offset, tr.rows * tr.row_bytes);
+            }
+        }
         let threads = matvec_threads(flat_rows, columns);
         let map = self.map.as_deref().map(crate::mmap::MappedFile::as_slice);
         // Owned scratch bytes are only needed when there is no mapping;
@@ -722,7 +705,11 @@ impl WindowModel {
             // Row outputs are independent, so parallel chunks are
             // bit-for-bit identical to the serial order.
             let participants = self.pool.workers() + 1;
-            let chunk_rows = flat_rows.div_ceil(participants);
+            // Many small chunks, taken first-come: a thread that wakes late
+            // simply takes fewer, instead of leaving the others idle while
+            // it finishes a fixed quarter. Multiples of 4 keep the four-row
+            // kernel in play.
+            let chunk_rows = (flat_rows.div_ceil(participants * 8).max(32) + 3) & !3;
             let job = RowJob {
                 map: self.map.clone(),
                 path: self.path.clone(),
@@ -739,6 +726,33 @@ impl WindowModel {
                 error: std::sync::Mutex::new(None),
             };
             self.pool.run(job)?;
+        } else if self.map.is_some() {
+            // Same row job on the calling thread alone, so small matvecs get
+            // the four-row kernel too (the per-row loop below has none).
+            let job = RowJob {
+                map: self.map.clone(),
+                path: self.path.clone(),
+                file_bytes: self.index.file_bytes,
+                tensors: tensor_rows,
+                row_starts,
+                acts,
+                inputs: owned_inputs,
+                cancel: SendPtr(cancel as *const AtomicBool),
+                flat_rows,
+                chunk_rows: flat_rows.max(1),
+                total_chunks: 1,
+                next_chunk: std::sync::atomic::AtomicUsize::new(0),
+                error: std::sync::Mutex::new(None),
+            };
+            job.run_chunks(&mut None);
+            let failure = job
+                .error
+                .lock()
+                .map_err(|_| "matvec error poisoned")?
+                .take();
+            if let Some(e) = failure {
+                return Err(e);
+            }
         } else {
             for tr in &tensor_rows {
                 for row in 0..tr.rows {
@@ -1937,6 +1951,54 @@ mod tests {
                         "type {ggml_type} blocks {blocks} row {r}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    #[cfg(target_arch = "x86_64")]
+    fn kernel_speed_rows4() {
+        let budget = test_budget();
+        for ggml_type in [8_u32, 20, 6] {
+            for blocks in [28_usize, 152] {
+                let (_, _, act) = synthetic_row(ggml_type, blocks, 0x5eed, &budget);
+                let ActData::Q8 { qs, d8, sums } = &act else {
+                    panic!()
+                };
+                let rows: Vec<Vec<u8>> = (0..4_u64)
+                    .map(|i| synthetic_row(ggml_type, blocks, 9 + i, &budget).0)
+                    .collect();
+                let reps = 100_000;
+                let t0 = std::time::Instant::now();
+                let mut acc = 0.0_f32;
+                for _ in 0..reps {
+                    // SAFETY: availability is required by the kernel; widths match.
+                    let v = unsafe {
+                        simd::dot_q8_rows4(
+                            std::hint::black_box([
+                                &rows[0][..],
+                                &rows[1][..],
+                                &rows[2][..],
+                                &rows[3][..],
+                            ]),
+                            ggml_type,
+                            qs,
+                            d8,
+                            sums,
+                        )
+                    }
+                    .unwrap()
+                    .unwrap();
+                    acc += v[0];
+                }
+                let s = t0.elapsed().as_secs_f64();
+                let total_blocks = (reps * 4 * blocks) as f64;
+                println!(
+                    "rows4 type {ggml_type} x{blocks}: {:.1} ns/block, {:.2} GB/s (acc {acc})",
+                    s / total_blocks * 1e9,
+                    (rows[0].len() * 4 * reps) as f64 / s / 1e9
+                );
             }
         }
     }

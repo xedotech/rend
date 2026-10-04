@@ -219,18 +219,44 @@ unsafe fn dot_q8_rows4_typed<const T: u32, const BB: usize>(
     let blocks = rows[0].len() / BB;
     let mut acc = [_mm256_setzero_ps(); 4];
     let mut acc_odd = [_mm256_setzero_ps(); 4];
-    for b in 0..blocks {
-        let x = _mm256_loadu_si256(qs.as_ptr().add(b * 32) as *const __m256i);
-        let dx = *d8.get_unchecked(b);
-        for r in 0..4 {
-            let block = std::slice::from_raw_parts(rows[r].as_ptr().add(b * BB), BB);
-            let d = half(u16::from_le_bytes([block[0], block[1]])) * dx;
-            let lanes = dot32(decode32(block, T), x);
-            // iq4_nl alternates accumulators per block, like the scalar path.
-            if T == 20 && b % 2 == 1 {
-                acc_odd[r] = fma_lanes(acc_odd[r], d, lanes);
-            } else {
-                acc[r] = fma_lanes(acc[r], d, lanes);
+    if T == 20 {
+        // IQ4_NL: table loaded once; blocks taken in pairs so the even/odd
+        // accumulators (the scalar path's order) need no per-block branch.
+        let lut = _mm_loadu_si128(IQ4_NL_VALUES.as_ptr() as *const __m128i);
+        let iq4 = |block: *const u8| -> __m256i {
+            let (lo, hi) = nibbles(_mm_loadu_si128(block.add(2) as *const __m128i));
+            _mm256_set_m128i(_mm_shuffle_epi8(lut, hi), _mm_shuffle_epi8(lut, lo))
+        };
+        let scale = |block: *const u8| half(u16::from_le_bytes([*block, *block.add(1)]));
+        let mut b = 0;
+        while b + 1 < blocks {
+            let x0 = _mm256_loadu_si256(qs.as_ptr().add(b * 32) as *const __m256i);
+            let x1 = _mm256_loadu_si256(qs.as_ptr().add(b * 32 + 32) as *const __m256i);
+            let (dx0, dx1) = (*d8.get_unchecked(b), *d8.get_unchecked(b + 1));
+            for r in 0..4 {
+                let p0 = rows[r].as_ptr().add(b * BB);
+                let p1 = p0.add(BB);
+                acc[r] = fma_lanes(acc[r], scale(p0) * dx0, dot32(iq4(p0), x0));
+                acc_odd[r] = fma_lanes(acc_odd[r], scale(p1) * dx1, dot32(iq4(p1), x1));
+            }
+            b += 2;
+        }
+        if b < blocks {
+            let x0 = _mm256_loadu_si256(qs.as_ptr().add(b * 32) as *const __m256i);
+            let dx0 = *d8.get_unchecked(b);
+            for r in 0..4 {
+                let p0 = rows[r].as_ptr().add(b * BB);
+                acc[r] = fma_lanes(acc[r], scale(p0) * dx0, dot32(iq4(p0), x0));
+            }
+        }
+    } else {
+        for b in 0..blocks {
+            let x = _mm256_loadu_si256(qs.as_ptr().add(b * 32) as *const __m256i);
+            let dx = *d8.get_unchecked(b);
+            for r in 0..4 {
+                let block = std::slice::from_raw_parts(rows[r].as_ptr().add(b * BB), BB);
+                let d = half(u16::from_le_bytes([block[0], block[1]])) * dx;
+                acc[r] = fma_lanes(acc[r], d, dot32(decode32(block, T), x));
             }
         }
     }

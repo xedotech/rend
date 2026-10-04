@@ -58,6 +58,23 @@ impl MappedFile {
         prefetch_range(unsafe { self.ptr.add(offset as usize) }, len);
     }
 
+    /// Like [`prefetch`](Self::prefetch), but issued from a background
+    /// thread so compute never waits on it. Checking resident pages costs
+    /// the kernel a page-table walk per call (tens of ms per token when done
+    /// inline); off-thread, cold pages still arrive early and warm ones cost
+    /// the decoder nothing. Requests are dropped when the queue is full.
+    pub fn prefetch_async(&self, offset: u64, len: usize) {
+        if offset >= self.len as u64 || len == 0 {
+            return;
+        }
+        let len = len.min(self.len - offset as usize);
+        // SAFETY: offset < len, so the start stays inside the mapping. The
+        // address travels as an integer; a request outliving its mapping
+        // only advises the kernel about memory it then skips or re-reads.
+        let start = unsafe { self.ptr.add(offset as usize) } as usize;
+        let _ = prefetcher().try_send((start, len));
+    }
+
     /// Prefetch an absolute pointer range belonging to a live mapping.
     /// Kept as a free entry point so workers can call it without holding
     /// the `MappedFile` (the pointer stays valid for the map's lifetime).
@@ -160,6 +177,29 @@ impl MappedFile {
             "file mapping unsupported on this platform",
         ))
     }
+}
+
+/// The one background prefetch thread, started on first use.
+fn prefetcher() -> &'static std::sync::mpsc::SyncSender<(usize, usize)> {
+    static QUEUE: std::sync::OnceLock<std::sync::mpsc::SyncSender<(usize, usize)>> =
+        std::sync::OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, usize)>(64);
+        let _ = std::thread::Builder::new()
+            .name("rend-prefetch".into())
+            .spawn(move || {
+                for (start, len) in rx {
+                    // Ranges are split so one huge hint can't delay the next.
+                    let mut done = 0;
+                    while done < len {
+                        let step = (len - done).min(8 << 20);
+                        prefetch_range((start + done) as *const u8, step);
+                        done += step;
+                    }
+                }
+            });
+        tx
+    })
 }
 
 #[cfg(windows)]
