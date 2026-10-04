@@ -46,8 +46,13 @@ fn main() {
             commands::apply_boost,
             commands::import_license,
             commands::open_folder,
+            commands::show_in_folder,
             commands::reset_setup,
         ])
         .run(tauri::generate_context!())
-        .expect("Rend could not start its window");
+        // A console-attached run still sees the reason before the panic.
+        .unwrap_or_else(|error| {
+            eprintln!("Rend could not start its window: {error}");
+            panic!("Rend could not start its window");
+        });
 }

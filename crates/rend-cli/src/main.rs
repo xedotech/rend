@@ -28,14 +28,43 @@ fn main() -> ExitCode {
         }
     }
 }
-fn opt<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
-    args.windows(2).find(|p| p[0] == key).map(|p| p[1].as_str())
+/// Reads `--key VALUE`. A repeated key or a key left in the last position
+/// with no value is an error — both used to be silently ignored.
+fn opt<'a>(args: &'a [String], key: &str) -> Result<Option<&'a str>, String> {
+    let mut found = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == key {
+            if found.is_some() {
+                return Err(format!("{key} given twice"));
+            }
+            found = Some(
+                args.get(i + 1)
+                    .ok_or_else(|| format!("{key} needs a value"))?
+                    .as_str(),
+            );
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(found)
 }
 fn has(args: &[String], key: &str) -> bool {
     args.iter().any(|v| v == key)
 }
 fn parse_budget(args: &[String]) -> Result<u64, String> {
-    let gib: f64 = opt(args, "--budget-gib")
+    if opt(args, "--budget-gib")?.is_some() && opt(args, "--budget-mib")?.is_some() {
+        return Err("use --budget-gib or --budget-mib, not both".into());
+    }
+    if let Some(mib) = opt(args, "--budget-mib")? {
+        let mib: f64 = mib.parse().map_err(|_| "invalid --budget-mib")?;
+        if !mib.is_finite() || mib <= 0.0 || mib > 262_144.0 {
+            return Err("budget must be between 0 and 256 GiB".into());
+        }
+        return Ok((mib * 1_048_576.0) as u64);
+    }
+    let gib: f64 = opt(args, "--budget-gib")?
         .unwrap_or("0.0625")
         .parse()
         .map_err(|_| "invalid --budget-gib")?;
@@ -78,9 +107,9 @@ fn diagnose_cmd(args: &[String]) -> Result<(), String> {
 }
 fn proof_cmd(args: &[String]) -> Result<(), String> {
     if args.first().map(String::as_str) != Some("capacity") {
-        return Err("usage: rend proof capacity [--plane dram|vram|both] --input FILE [--budget-gib N] [--json]".into());
+        return Err("usage: rend proof capacity [--plane dram|vram|both] --input FILE [--budget-gib N|--budget-mib N] [--json]".into());
     }
-    let plane = opt(args, "--plane").unwrap_or("dram");
+    let plane = opt(args, "--plane")?.unwrap_or("dram");
     if !["dram", "vram", "both"].contains(&plane) {
         return Err("plane must be dram, vram, or both".into());
     }
@@ -94,7 +123,7 @@ fn proof_cmd(args: &[String]) -> Result<(), String> {
         }
     };
     if plane != "vram" {
-        if let Some(path) = opt(args, "--input") {
+        if let Some(path) = opt(args, "--input")? {
             emit(proof::dram_file(Path::new(path), budget).map_err(|e| e.to_string())?);
         } else {
             emit(proof::Proof {
@@ -113,8 +142,8 @@ fn proof_cmd(args: &[String]) -> Result<(), String> {
     if plane != "dram" {
         emit(proof::vram_skip());
     }
-    if let Some(dir) = opt(args, "--experts-dir") {
-        let mode = if opt(args, "--moe") == Some("dense") {
+    if let Some(dir) = opt(args, "--experts-dir")? {
+        let mode = if opt(args, "--moe")? == Some("dense") {
             proof::ExpertMode::Dense
         } else {
             proof::ExpertMode::Default
@@ -135,7 +164,12 @@ fn ai(args: &[String]) -> Result<(), String> {
             "A/B naive vs Rend decode is not implemented; no comparison can be claimed".into(),
         );
     }
-    let model = opt(args, "--model").ok_or("provide --model PATH.gguf")?;
+    if opt(args, "--budget-mib")?.is_some()
+        && opt(args, "--engine")?.unwrap_or("external") != "rend"
+    {
+        return Err("--budget-mib only applies to --engine rend".into());
+    }
+    let model = opt(args, "--model")?.ok_or("provide --model PATH.gguf")?;
     let path = Path::new(model);
     if !path.is_file()
         || path
@@ -146,30 +180,30 @@ fn ai(args: &[String]) -> Result<(), String> {
         return Err("model must be an existing .gguf file".into());
     }
     models::check_gguf_header(path).map_err(|e| format!("invalid GGUF header: {e}"))?;
-    let profile = match opt(args, "--profile").unwrap_or("laptop-8g") {
+    let profile = match opt(args, "--profile")?.unwrap_or("laptop-8g") {
         "laptop-8g" => (512, 32),
         "double-capacity" => (1024, 64),
         _ => return Err("unknown profile".into()),
     };
-    let prompt = opt(args, "--prompt").unwrap_or("Hello");
-    let max_tokens: u32 = opt(args, "--max-tokens")
+    let prompt = opt(args, "--prompt")?.unwrap_or("Hello");
+    let max_tokens: u32 = opt(args, "--max-tokens")?
         .unwrap_or("128")
         .parse()
         .map_err(|_| "invalid --max-tokens")?;
     if !(1..=512).contains(&max_tokens) {
         return Err("--max-tokens must be between 1 and 512".into());
     }
-    let temperature: f32 = opt(args, "--temp")
+    let temperature: f32 = opt(args, "--temp")?
         .unwrap_or("0.7")
         .parse()
         .map_err(|_| "invalid --temp")?;
     if !temperature.is_finite() || !(0.0..=1.5).contains(&temperature) {
         return Err("--temp must be between 0 and 1.5".into());
     }
-    match opt(args, "--engine").unwrap_or("external") {
+    match opt(args, "--engine")?.unwrap_or("external") {
         "external" => {}
         "rend" => {
-            let budget_mib: u64 = opt(args, "--budget-mib")
+            let budget_mib: u64 = opt(args, "--budget-mib")?
                 .unwrap_or("64")
                 .parse()
                 .map_err(|_| "invalid --budget-mib")?;
@@ -380,7 +414,7 @@ fn engine() -> Result<PathBuf, String> {
 fn models(args: &[String]) -> Result<(), String> {
     let cmd = args.first().map(String::as_str);
     if cmd == Some("inspect") {
-        let path = opt(args, "--model").ok_or("provide --model FILE.gguf")?;
+        let path = opt(args, "--model")?.ok_or("provide --model FILE.gguf")?;
         let index = gguf_index::read_index(Path::new(path))?;
         println!(
             "GGUF v3 directory: architecture {}, {} tensors, {} metadata entries, alignment {}, data offset {}, file {} bytes; index bounds only, no decode or model-fit claim",
@@ -391,7 +425,7 @@ fn models(args: &[String]) -> Result<(), String> {
             index.data_offset,
             index.file_bytes
         );
-        if let Some(name) = opt(args, "--name") {
+        if let Some(name) = opt(args, "--name")? {
             let tensor = index
                 .tensors
                 .get(name)
@@ -415,13 +449,13 @@ fn models(args: &[String]) -> Result<(), String> {
                 println!("{key}: {value}");
             }
         }
-        if let Some(token_id) = opt(args, "--token-id") {
+        if let Some(token_id) = opt(args, "--token-id")? {
             let token_id: u64 = token_id.parse().map_err(|_| "invalid --token-id")?;
             let file = fs::File::open(path).map_err(|e| format!("GGUF token open failed: {e}"))?;
             let token = gguf_index::read_token(file, &index, token_id)?;
             println!("token {token_id}: {token:?}");
         }
-        if let Some(prefix) = opt(args, "--prefix") {
+        if let Some(prefix) = opt(args, "--prefix")? {
             for (name, tensor) in index
                 .tensors
                 .iter()
@@ -441,7 +475,7 @@ fn models(args: &[String]) -> Result<(), String> {
                 .into(),
         );
     }
-    let dir = opt(args, "--dir")
+    let dir = opt(args, "--dir")?
         .map(PathBuf::from)
         .unwrap_or_else(model_dir);
     if cmd == Some("scan") {
@@ -467,10 +501,10 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
     let split = args.iter().position(|s| s == "--");
     let command = split
         .and_then(|n| args.get(n + 1).map(String::as_str))
-        .or_else(|| opt(args, "--cmd"))
+        .or(opt(args, "--cmd")?)
         .ok_or("use -- PROGRAM [ARGS...] or --cmd PROGRAM (no shell interpolation)")?;
     let pre = split.map(|n| &args[..n]).unwrap_or(args);
-    if let Some(path) = opt(pre, "--prefetch") {
+    if let Some(path) = opt(pre, "--prefetch")? {
         let done = genperf::advise(Path::new(path)).map_err(|e| e.to_string())?;
         if done.read_through {
             let mib = done.bytes as f64 / 1_048_576.0;
@@ -484,7 +518,7 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
             eprintln!("advised {} bytes (OS hint)", done.bytes);
         }
     }
-    if let Some(dir) = opt(pre, "--prefetch-dir") {
+    if let Some(dir) = opt(pre, "--prefetch-dir")? {
         let done = genperf::advise_dir(Path::new(dir), 512).map_err(|e| e.to_string())?;
         eprintln!(
             "advised {} files, {:.1} MiB in {:.3} s",
@@ -497,7 +531,7 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
     if has(pre, "--priority") && !cfg!(windows) {
         return Err("--priority is implemented on Windows only".into());
     }
-    if let Some(cap) = opt(pre, "--cap-mib") {
+    if let Some(cap) = opt(pre, "--cap-mib")? {
         let cap_mib: f64 = cap.parse().map_err(|_| "invalid --cap-mib")?;
         if !cap_mib.is_finite() || cap_mib <= 0.0 || cap_mib > 1_048_576.0 {
             return Err("--cap-mib must be positive, finite and at most 1 TiB".into());
@@ -591,10 +625,10 @@ fn boost(args: &[String]) -> Result<(), String> {
             let exe = env::current_exe().map_err(|e| e.to_string())?;
             let mut command = Command::new(exe);
             command.args(["silent-boost", "_run"]);
-            if let Some(dir) = opt(args, "--watch-dir") {
+            if let Some(dir) = opt(args, "--watch-dir")? {
                 command.args(["--watch-dir", dir]);
             }
-            if let Some(file) = opt(args, "--watch-file") {
+            if let Some(file) = opt(args, "--watch-file")? {
                 command.args(["--watch-file", file]);
             }
             command
@@ -614,7 +648,7 @@ fn boost(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("_run") => {
-            let watch = [opt(args, "--watch-file"), opt(args, "--watch-dir")]
+            let watch = [opt(args, "--watch-file")?, opt(args, "--watch-dir")?]
                 .into_iter()
                 .flatten()
                 .map(PathBuf::from)
@@ -622,7 +656,7 @@ fn boost(args: &[String]) -> Result<(), String> {
             silent_boost::run(&watch, &state, false).map_err(|e| e.to_string())
         }
         Some("bench") => {
-            let file = opt(args, "--file").ok_or(
+            let file = opt(args, "--file")?.ok_or(
                 "bench needs --file PATH (photo/IDE multi-file presets need target fixtures)",
             )?;
             let script =
@@ -666,7 +700,7 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend [--budget-mib N]] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--priority] [--cap-mib N] -- PROGRAM [ARGS...]\n diagnose [--json]  (read-only This PC scan)\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N|--budget-mib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--engine external|rend [--budget-mib N]] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--priority] [--cap-mib N] -- PROGRAM [ARGS...]\n diagnose [--json]  (read-only This PC scan)\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
 }
 #[cfg(test)]
 mod tests {
@@ -680,5 +714,52 @@ mod tests {
     #[test]
     fn vram_skip_exits_successfully() {
         assert!(proof_cmd(&["capacity".into(), "--plane".into(), "vram".into()]).is_ok());
+    }
+    #[test]
+    fn a_flag_left_without_a_value_is_an_error() {
+        assert!(opt(&["--engine".into()], "--engine")
+            .unwrap_err()
+            .contains("value"));
+        let args = ["--model".into(), "m.gguf".into(), "--max-tokens".into()];
+        assert!(opt(&args, "--max-tokens").unwrap_err().contains("value"));
+        assert_eq!(opt(&args, "--model").unwrap(), Some("m.gguf"));
+    }
+    #[test]
+    fn a_repeated_flag_is_an_error() {
+        let args = [
+            "--engine".into(),
+            "rend".into(),
+            "--engine".into(),
+            "external".into(),
+        ];
+        assert!(opt(&args, "--engine").unwrap_err().contains("twice"));
+    }
+    #[test]
+    fn budget_mib_only_applies_to_the_rend_engine() {
+        let args = [
+            "--model".into(),
+            "m.gguf".into(),
+            "--budget-mib".into(),
+            "64".into(),
+        ];
+        assert!(ai(&args).unwrap_err().contains("--engine rend"));
+        let mut rend = args.to_vec();
+        rend.extend(["--engine".into(), "rend".into()]);
+        // The budget gate passes; the nonexistent model is the next error.
+        assert!(ai(&rend).unwrap_err().contains("model must be"));
+    }
+    #[test]
+    fn proof_capacity_takes_mib_but_not_both_budget_units() {
+        assert_eq!(
+            parse_budget(&["--budget-mib".into(), "64".into()]).unwrap(),
+            64 * 1024 * 1024
+        );
+        let both = parse_budget(&[
+            "--budget-mib".into(),
+            "64".into(),
+            "--budget-gib".into(),
+            "1".into(),
+        ]);
+        assert!(both.unwrap_err().contains("not both"));
     }
 }

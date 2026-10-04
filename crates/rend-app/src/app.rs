@@ -109,6 +109,11 @@ pub struct ModelInfo {
 pub struct EngineInfo {
     /// The external engine Chat would use, if any.
     pub external: Option<String>,
+    /// Which source produced `external`: "chosen", "env", "bundled", "none".
+    pub source: &'static str,
+    /// `REND_LLAMA_CLI` when it names a file that isn't there: a stale
+    /// variable Rend skips, worth surfacing instead of hiding.
+    pub env_stale: Option<String>,
     /// Whether this build can download the pinned engine (Windows).
     pub can_install: bool,
 }
@@ -134,6 +139,8 @@ pub struct Snapshot {
     pub license: &'static str,
     pub platform: &'static str,
     pub version: &'static str,
+    /// True while the Silent Boost daemon's pid file names a live process.
+    pub boost_running: bool,
 }
 
 pub fn license_path() -> PathBuf {
@@ -174,8 +181,9 @@ impl Inner {
 
     pub fn snapshot(&mut self) -> Snapshot {
         let model = self.model();
-        let external =
-            library::external_engine(&self.saved.external_engine).map(|p| p.display().to_string());
+        let (external, source) = library::external_engine_source(&self.saved.external_engine)
+            .map(|(path, source)| (Some(path.display().to_string()), source))
+            .unwrap_or((None, "none"));
         let model_ok = model.as_ref().is_some_and(|m| m.is_model);
         let engine_ok = match self.saved.engine {
             EngineChoice::Rend => model.as_ref().is_some_and(|m| m.runs_in_rend),
@@ -191,6 +199,11 @@ impl Inner {
             model,
             engine: EngineInfo {
                 external,
+                source,
+                env_stale: std::env::var_os("REND_LLAMA_CLI")
+                    .map(PathBuf::from)
+                    .filter(|path| !path.is_file())
+                    .map(|path| path.display().to_string()),
                 can_install: cfg!(windows),
             },
             running: Running {
@@ -221,7 +234,25 @@ impl Inner {
             },
             version: env!("CARGO_PKG_VERSION"),
             saved: self.saved.clone(),
+            boost_running: boost_running(),
         }
+    }
+}
+
+/// The same check `rend silent-boost status` does: the daemon's pid file
+/// names a live process. The daemon is Linux-only, so this is always
+/// false elsewhere.
+fn boost_running() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        return std::fs::read_to_string(paths::state_dir().join("boost.pid"))
+            .ok()
+            .and_then(|text| text.trim().parse::<u32>().ok())
+            .is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists());
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
     }
 }
 

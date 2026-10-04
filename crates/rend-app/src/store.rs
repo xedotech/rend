@@ -28,43 +28,51 @@ pub enum EngineChoice {
     External,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     User,
     RendEngine,
     External,
+    /// A role a newer version wrote; shown as an engine turn, not dropped.
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Turn {
     pub role: Role,
     pub text: String,
-    #[serde(default)]
     pub meta: String,
-    #[serde(default)]
     pub failed: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Session {
-    #[serde(default)]
     pub id: u64,
     pub title: String,
     pub updated: u64,
     pub turns: Vec<Turn>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Fit,
     DidNotFit,
+    /// Also the catch-all for outcomes a newer version wrote: anything
+    /// this build doesn't recognize is shown as a failed run.
+    #[default]
+    #[serde(other)]
     Failed,
 }
 
 /// One live Proof run, kept for history and for the saved report.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProofRecord {
     pub when: u64,
     pub limit_mib: u32,
@@ -373,6 +381,27 @@ mod tests {
         std::fs::write(&path, b"{ not json").unwrap();
         assert_eq!(Saved::load(&path).answer_tokens, 128);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn old_records_with_missing_fields_do_not_wipe_the_file() {
+        // Before defaults on the nested records, one history entry lacking
+        // `weights`/`answer` — or one turn with an unrecognized role —
+        // failed the whole parse and reset every setting and chat.
+        let path = std::env::temp_dir().join(format!("rend-state-old-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{"model":"kept.gguf","sessions":[{"id":7,"title":"old","updated":5,"turns":[{"role":"sidekick","text":"hello"}]}],"history":[{"when":9,"limit_mib":16,"outcome":"fit"},{"when":10,"limit_mib":8,"outcome":"greener"}]}"#,
+        )
+        .unwrap();
+        let saved = Saved::load(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(saved.model, "kept.gguf");
+        assert_eq!(saved.sessions[0].turns[0].text, "hello");
+        assert_eq!(saved.sessions[0].turns[0].role, Role::Unknown);
+        assert_eq!(saved.history[0].outcome, Outcome::Fit);
+        assert_eq!(saved.history[0].answer, "");
+        assert_eq!(saved.history[1].outcome, Outcome::Failed);
     }
 
     #[test]

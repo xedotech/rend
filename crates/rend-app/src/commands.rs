@@ -75,7 +75,8 @@ pub fn update_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Repl
         s.less_memory = v;
     }
     if let Some(v) = patch.chat_ctx {
-        s.chat_ctx = v.clamp(256, 32_768);
+        // 0 is the documented "pick the profile default at send time".
+        s.chat_ctx = if v == 0 { 0 } else { v.clamp(256, 32_768) };
     }
     if let Some(v) = patch.engine_limit_mib {
         // 0 switches the job back to measure-only; caps top out at 128 GiB.
@@ -206,11 +207,18 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, text: String) -> Reply<S
         return Err("Type a question first.".into());
     }
     let model = inner.saved.model.clone();
-    if !Path::new(&model).is_file() {
+    if model.is_empty() {
         return Err("Choose a model first. Chat needs a model file on this PC.".into());
     }
+    if !Path::new(&model).is_file() {
+        return Err("That file is gone. Choose a model again in Models.".into());
+    }
     if let Err(error) = models::check_gguf_header(Path::new(&model)) {
-        return Err(format!("This file isn't a model Rend can read: {error}"));
+        return Err(if error.kind() == std::io::ErrorKind::NotFound {
+            "That file is gone. Choose a model again in Models.".into()
+        } else {
+            format!("This file isn't a model Rend can read: {error}")
+        });
     }
     let now = system::now();
     inner.saved.active_session(now);
@@ -322,7 +330,11 @@ fn forward_chat(app: AppHandle, run: ChatRun, session: u64) {
     thread::spawn(move || {
         let mut text = String::new();
         let mut tokens = 0;
-        let mut last_memory = Instant::now() - Duration::from_secs(1);
+        // checked_sub: on an Instant less than a second old the plain
+        // subtraction would panic and kill this thread mid-answer.
+        let mut last_memory = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
         let (message, failed) = loop {
             let event = run.rx.recv_timeout(Duration::from_millis(200));
             match event {
@@ -444,35 +456,42 @@ pub struct Curated {
     downloaded: bool,
 }
 
+/// Inspecting each .gguf reads file headers, so the scan runs off the UI
+/// thread like `diagnose` does.
 #[tauri::command]
-pub fn library(state: State<'_, AppState>) -> Library {
+pub async fn library(state: State<'_, AppState>) -> Reply<Library> {
     let dir = state.lock().saved.models_dir.clone();
-    let files = library::scan(Path::new(&dir))
-        .into_iter()
-        .map(|entry| ModelRow {
-            path: entry.path.display().to_string(),
-            describe: entry.kind.describe(),
-            is_model: entry.kind.is_model(),
-            runs_in_rend: entry.kind.runs_in_rend(),
-            name: entry.name,
-            bytes: entry.bytes,
-        })
-        .collect();
-    let curated = Path::new(&dir).join(model_download::NAME);
-    Library {
-        curated: Curated {
-            name: "Qwen2.5 0.5B Instruct",
-            file: model_download::NAME,
-            source: model_download::SOURCE,
-            revision: model_download::REVISION,
-            bytes: model_download::SIZE,
-            sha256: model_download::SHA256,
-            downloaded: std::fs::metadata(&curated).is_ok_and(|m| m.len() == model_download::SIZE),
-            path: curated.display().to_string(),
-        },
-        dir,
-        files,
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let files = library::scan(Path::new(&dir))
+            .into_iter()
+            .map(|entry| ModelRow {
+                path: entry.path.display().to_string(),
+                describe: entry.kind.describe(),
+                is_model: entry.kind.is_model(),
+                runs_in_rend: entry.kind.runs_in_rend(),
+                name: entry.name,
+                bytes: entry.bytes,
+            })
+            .collect();
+        let curated = Path::new(&dir).join(model_download::NAME);
+        Library {
+            curated: Curated {
+                name: "Qwen2.5 0.5B Instruct",
+                file: model_download::NAME,
+                source: model_download::SOURCE,
+                revision: model_download::REVISION,
+                bytes: model_download::SIZE,
+                sha256: model_download::SHA256,
+                downloaded: std::fs::metadata(&curated)
+                    .is_ok_and(|m| m.len() == model_download::SIZE),
+                path: curated.display().to_string(),
+            },
+            dir,
+            files,
+        }
+    })
+    .await
+    .map_err(|e| format!("The library scan didn't finish: {e}"))
 }
 
 #[tauri::command]
@@ -494,6 +513,9 @@ pub fn delete_model(state: State<'_, AppState>, path: String) -> Reply<Snapshot>
     let mut inner = state.lock();
     if inner.chat.is_some() && inner.saved.model == path {
         return Err("Stop the answer before deleting the model it uses.".into());
+    }
+    if inner.proof_cancel.is_some() && inner.saved.model == path {
+        return Err("Stop the running test before deleting the model it uses.".into());
     }
     std::fs::remove_file(&path).map_err(|e| format!("Couldn't delete the file: {e}"))?;
     if inner.saved.model == path {
@@ -763,16 +785,27 @@ pub fn save_diagnosis(state: State<'_, AppState>, path: String) -> Reply<String>
 }
 
 /// The structural checks under Proof → Advanced. They read a file through a
-/// small buffer; they are not model tests.
+/// small buffer; they are not model tests. The file read runs off the UI
+/// thread like `diagnose` does, and not during a live Proof.
 #[tauri::command]
-pub fn structural_check(state: State<'_, AppState>, kind: String) -> Reply<String> {
-    let model = state.lock().saved.model.clone();
-    let result = match kind.as_str() {
-        "graphics" => proof::vram_skip(),
-        _ => proof::dram_file(Path::new(&model), 1024 * 1024)
-            .map_err(|e| format!("The file check needs a model file: {e}"))?,
+pub async fn structural_check(state: State<'_, AppState>, kind: String) -> Reply<String> {
+    let model = {
+        let inner = state.lock();
+        if inner.proof_cancel.is_some() && kind != "graphics" {
+            return Err("Stop the running test first.".into());
+        }
+        inner.saved.model.clone()
     };
-    Ok(result.markdown())
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = match kind.as_str() {
+            "graphics" => proof::vram_skip(),
+            _ => proof::dram_file(Path::new(&model), 1024 * 1024)
+                .map_err(|e| format!("The file check needs a model file: {e}"))?,
+        };
+        Ok(result.markdown())
+    })
+    .await
+    .map_err(|e| format!("The check didn't finish: {e}"))?
 }
 
 // ---------- launch, boost, license, folders ----------
@@ -888,10 +921,12 @@ pub fn apply_boost(state: State<'_, AppState>, on: bool) -> Reply<String> {
     system::hide_console(&mut command);
     let output = command.output().map_err(|e| e.to_string())?;
     if output.status.success() {
+        // The daemon takes a moment to appear in `silent-boost status`;
+        // the request is what succeeded, so that is what the reply says.
         Ok(if on {
-            "Silent Boost is on.".into()
+            "Silent Boost start requested.".into()
         } else {
-            "Silent Boost is off.".into()
+            "Silent Boost stop requested.".into()
         })
     } else {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
@@ -905,11 +940,47 @@ pub fn import_license(state: State<'_, AppState>, path: String) -> Reply<Snapsho
     Ok(state.lock().snapshot())
 }
 
+/// Opens a real folder, creating it first so a button always lands
+/// somewhere that exists.
 #[tauri::command]
 pub fn open_folder(path: String) -> Reply<()> {
     let path = PathBuf::from(path);
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
     library::open_in_file_manager(&path).map_err(|e| e.to_string())
+}
+
+/// Selects an existing file or folder in the file manager. Creates
+/// nothing; a path that isn't there is reported, not opened.
+#[tauri::command]
+// Each platform block returns early; on Windows the block is last, which
+// would make `return` look unneeded — it is needed where more code follows.
+#[allow(clippy::needless_return)]
+pub fn show_in_folder(path: String) -> Reply<()> {
+    let path = PathBuf::from(path);
+    if !path.exists() {
+        return Err("That file no longer exists.".into());
+    }
+    #[cfg(windows)]
+    {
+        let mut command = Command::new("explorer");
+        command.arg(format!("/select,{}", path.display()));
+        system::hide_console(&mut command);
+        return command.spawn().map(|_| ()).map_err(|e| e.to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return Command::new("open")
+            .arg("-R")
+            .arg(&path)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        library::open_in_file_manager(path.parent().unwrap_or(path.as_path()))
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]

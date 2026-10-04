@@ -30,8 +30,11 @@ function Row({ title, help, children }: { title: string; help?: ReactNode; child
 export function SettingsView() {
   const { snap, act, engine: engineProgress, toast } = useUI();
   const [section, setSection] = useState<Section>("general");
-  const [boost, setBoost] = useState(false);
+  // What the toggle was last set to here; the snapshot's daemon check is
+  // the truth whenever the view opens or nothing was requested yet.
+  const [asked, setAsked] = useState<boolean | null>(null);
   if (!snap) return null;
+  const boost = asked ?? snap.boost_running;
   const s = snap.saved;
   const patch = (p: Record<string, unknown>) => void act("update_settings", { patch: p });
   return (
@@ -146,6 +149,11 @@ export function SettingsView() {
                     <Button size="sm" variant="ghost" onClick={() => patch({ external_engine: "" })}>Use automatic</Button>
                   </Row>
                 )}
+                {snap.engine.env_stale && (
+                  <p className="border-b border-line py-3 text-[12.5px] text-text-3">
+                    REND_LLAMA_CLI points at <span className="font-mono">{snap.engine.env_stale}</span>, which isn't there — Rend is ignoring it.
+                  </p>
+                )}
               </>
             )}
             {section === "boost" && (
@@ -158,7 +166,7 @@ export function SettingsView() {
                     onChange={async (on) => {
                       try {
                         toast(await call<string>("apply_boost", { on }));
-                        setBoost(on);
+                        setAsked(on);
                       } catch (e) {
                         toast(String(e), "error");
                       }

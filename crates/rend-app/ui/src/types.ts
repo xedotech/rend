@@ -1,6 +1,6 @@
 // Mirrors the serde shapes in src/store.rs, src/app.rs and src/commands.rs.
 
-export type Role = "user" | "rend_engine" | "external";
+export type Role = "user" | "rend_engine" | "external" | "unknown";
 export type Engine = "rend" | "external";
 export type Theme = "system" | "dark" | "light";
 export type Outcome = "fit" | "did_not_fit" | "failed";
@@ -91,7 +91,12 @@ export interface Snapshot {
   saved: Saved;
   machine: { os: string; ram_bytes: number | null; cores: number; enforces_limits: boolean };
   model: ModelInfo | null;
-  engine: { external: string | null; can_install: boolean };
+  engine: {
+    external: string | null;
+    source: "chosen" | "env" | "bundled" | "none";
+    env_stale: string | null;
+    can_install: boolean;
+  };
   steps: [boolean, boolean, boolean, boolean];
   running: { chat_session: number | null; proof: boolean; download: boolean; engine_install: boolean };
   memory: Memory | null;
@@ -99,6 +104,7 @@ export interface Snapshot {
   license: "none" | "unverified";
   platform: "windows" | "macos" | "linux";
   version: string;
+  boost_running: boolean;
 }
 
 export interface ModelRow {

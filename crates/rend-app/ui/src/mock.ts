@@ -77,7 +77,12 @@ const state: Snapshot = {
   model: fresh
     ? null
     : { path: "C:\\Users\\you\\AppData\\Local\\Rend\\models\\qwen2.5-0.5b-instruct-q3_k_m.gguf", name: "qwen2.5-0.5b-instruct-q3_k_m.gguf", bytes: 432041824, describe: "Qwen2 · Q3_K_M", is_model: true, runs_in_rend: true },
-  engine: { external: fresh ? null : "C:\\Users\\you\\AppData\\Local\\Rend\\engine\\b11160\\llama-completion.exe", can_install: true },
+  engine: {
+    external: fresh ? null : "C:\\Users\\you\\AppData\\Local\\Rend\\engine\\b11160\\llama-completion.exe",
+    source: fresh ? "none" : "bundled",
+    env_stale: null,
+    can_install: true,
+  },
   steps: fresh ? [false, false, false, false] : [true, true, true, true],
   running: { chat_session: null, proof: false, download: false, engine_install: false },
   memory: fresh ? null : { now: 0, peak: 1258291, limit: 16 * MiB, weights: 262144, kv: 389120, activations: 612336, tokens: 15, seconds: 38.8, running: false },
@@ -85,6 +90,7 @@ const state: Snapshot = {
   license: "none",
   platform: "windows",
   version: "0.1.0",
+  boost_running: false,
 };
 
 const library: Library = {
@@ -265,6 +271,12 @@ const mockDiagnosis: Diagnosis = {
   ],
 };
 
+// The live streaming interval, so `stop` can halt it like the real stop flag.
+let chatTimer: ReturnType<typeof setInterval> | undefined;
+let proofTimer: ReturnType<typeof setTimeout> | undefined;
+let nextId = 3;
+const MAX_SESSIONS = 8;
+
 function streamAnswer(session: number, answer: string) {
   let read = 0;
   const total = 16;
@@ -275,12 +287,16 @@ function streamAnswer(session: number, answer: string) {
       clearInterval(prompt);
       const words = answer.split(" ");
       let i = 0;
-      const text = setInterval(() => {
+      chatTimer = setInterval(() => {
         emit("chat", { type: "text", session, text: (i ? " " : "") + words[i], tokens: i + 1 } satisfies ChatPush);
-        emit("chat", { type: "memory", session, memory: { now: 900000, peak: 1258291, limit: 16 * MiB, weights: 262144, kv: 60000 + i * 20000, activations: 612336, tokens: i + 1, seconds: 3 + i, running: true } } satisfies ChatPush);
+        // Only the Rend engine reports memory; llama.cpp has no tracker.
+        if (state.saved.engine === "rend") {
+          emit("chat", { type: "memory", session, memory: { now: 900000, peak: 1258291, limit: 16 * MiB, weights: 262144, kv: 60000 + i * 20000, activations: 612336, tokens: i + 1, seconds: 3 + i, running: true } } satisfies ChatPush);
+        }
         i += 1;
         if (i >= words.length) {
-          clearInterval(text);
+          clearInterval(chatTimer);
+          chatTimer = undefined;
           const s = state.saved.sessions.find((x) => x.id === session);
           const external = state.saved.engine !== "rend";
           s?.turns.push({
@@ -298,6 +314,7 @@ function streamAnswer(session: number, answer: string) {
       }, 140);
     }
   }, 90);
+  chatTimer = prompt;
 }
 
 export const mock = {
@@ -319,14 +336,17 @@ export const mock = {
       case "new_chat": {
         const active = s.sessions[s.active];
         if (!active || active.turns.length) {
-          s.sessions.push({ id: Date.now(), title: "", updated: now(), turns: [] });
+          s.sessions.push({ id: nextId++, title: "", updated: now(), turns: [] });
+          while (s.sessions.length > MAX_SESSIONS) s.sessions.shift();
           s.active = s.sessions.length - 1;
         }
         break;
       }
-      case "select_chat":
-        s.active = s.sessions.findIndex((x) => x.id === args.id);
+      case "select_chat": {
+        const index = s.sessions.findIndex((x) => x.id === args.id);
+        if (index >= 0) s.active = index;
         break;
+      }
       case "rename_chat": {
         const chat = s.sessions.find((x) => x.id === args.id);
         if (chat) chat.title = String(args.title);
@@ -337,7 +357,9 @@ export const mock = {
         s.active = Math.max(0, Math.min(s.active, s.sessions.length - 1));
         break;
       case "send": {
-        if (!s.sessions.length) s.sessions.push({ id: Date.now(), title: "", updated: now(), turns: [] });
+        if (!s.model) throw "Choose a model first. Chat needs a model file on this PC.";
+        if (state.running.chat_session !== null) throw "An answer is already being written.";
+        if (!s.sessions.length) s.sessions.push({ id: nextId++, title: "", updated: now(), turns: [] });
         const chat = s.sessions[s.active];
         const text = String(args.text);
         if (!chat.title) chat.title = text.slice(0, 48);
@@ -346,16 +368,67 @@ export const mock = {
         streamAnswer(chat.id, "Small computers fit in a palm, hum through the night, and still answer.");
         break;
       }
-      case "stop":
+      case "stop": {
+        if (chatTimer !== undefined) {
+          clearInterval(chatTimer);
+          chatTimer = undefined;
+        }
+        const running = state.running.chat_session;
+        state.running.chat_session = null;
+        if (running !== null) {
+          emit("chat", { type: "done", session: running } satisfies ChatPush);
+          emit("state", null);
+        }
         return undefined as T;
+      }
       case "library":
         return clone(library) as T;
-      case "use_model":
+      case "use_model": {
         s.model = String(args.path);
+        const row = library.files.find((f) => f.path === s.model);
+        state.model = row
+          ? { path: row.path, name: row.name, bytes: row.bytes, describe: row.describe, is_model: row.is_model, runs_in_rend: row.runs_in_rend }
+          : { path: s.model, name: s.model.split(/[\\/]/).pop() ?? s.model, bytes: 0, describe: "Model file", is_model: true, runs_in_rend: false };
+        break;
+      }
+      case "delete_model": {
+        library.files = library.files.filter((f) => f.path !== args.path);
+        if (s.model === args.path) {
+          s.model = "";
+          state.model = null;
+        }
+        break;
+      }
+      case "download_model":
+        library.curated.downloaded = true;
+        s.model = library.curated.path;
+        state.model = { path: s.model, name: library.curated.file, bytes: library.curated.bytes, describe: "Qwen2 · Q3_K_M", is_model: true, runs_in_rend: true };
+        break;
+      case "install_engine":
+        state.engine.external = "C:\\Users\\you\\AppData\\Local\\Rend\\engine\\b11160\\llama-completion.exe";
+        state.engine.source = "bundled";
+        break;
+      case "apply_boost":
+        // The mock's platform is Windows; the real command errors there.
+        throw "Silent Boost works on Linux only for now.";
+      case "save_report":
+        return `Saved to ${args.path}` as T;
+      case "import_license":
+        state.license = "unverified";
+        break;
+      case "open_folder":
+      case "show_in_folder":
+      case "cancel_download":
+      case "cancel_engine":
+        return undefined as T;
+      case "reset_setup":
+        s.first_answer_done = false;
+        s.proof_done = false;
         break;
       case "proof_summary":
         return "Rend live Proof\nFit inside a 16 MiB limit (enforced by a Windows Job Object)." as T;
       case "structural_check":
+        if (state.running.proof && args.kind !== "graphics") throw "Stop the running test first.";
         return "Rend DRAM GREEN: CM 412.00x; peak 1048576 / limit 1048576 bytes. Method: file-window structural scan." as T;
       case "launch_app":
         return "Opened darktable.exe." as T;
@@ -370,13 +443,26 @@ export const mock = {
         state.running.proof = true;
         const stages = ["Fingerprinting the model file…", `Answering a short prompt inside a ${s.proof_limit_mib} MiB limit…`];
         stages.forEach((text, i) => setTimeout(() => emit("proof", { type: "stage", text }), 400 + i * 900));
-        setTimeout(() => {
+        proofTimer = setTimeout(() => {
+          proofTimer = undefined;
           state.running.proof = false;
           s.history.push(record(0, s.proof_limit_mib, s.proof_limit_mib >= 16 ? "fit" : "did_not_fit", s.proof_limit_mib >= 16 ? 10838016 : s.proof_limit_mib * MiB, s.proof_limit_mib >= 16 ? 972784 : null));
           emit("proof", { type: "done" });
           emit("state", null);
         }, 2600);
         break;
+      }
+      case "stop_proof": {
+        if (proofTimer !== undefined) {
+          clearTimeout(proofTimer);
+          proofTimer = undefined;
+        }
+        if (state.running.proof) {
+          state.running.proof = false;
+          emit("proof", { type: "done" });
+          emit("state", null);
+        }
+        return undefined as T;
       }
       default:
         break;

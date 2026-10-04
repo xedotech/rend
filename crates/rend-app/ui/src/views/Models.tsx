@@ -47,7 +47,7 @@ function FileRow({ row, inUse, onChange }: { row: ModelRow; inUse: boolean; onCh
           </IconButton>
           {menu && (
             <div className="rise absolute right-0 top-[calc(100%+4px)] z-30 w-44 rounded-xl border border-line-2 bg-bg p-1 shadow-[0_18px_50px_-20px_rgba(0,0,0,0.5)]" onMouseLeave={() => setMenu(false)}>
-              <button type="button" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover" onClick={() => { setMenu(false); void call("open_folder", { path: row.path.replace(/[\\/][^\\/]+$/, "") }); }}>
+              <button type="button" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-hover" onClick={() => { setMenu(false); void call("show_in_folder", { path: row.path }); }}>
                 <FolderOpen size={14} /> Show in folder
               </button>
               <button type="button" className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-bad hover:bg-hover" onClick={() => { setMenu(false); setConfirm(true); }}>
@@ -75,10 +75,10 @@ function FileRow({ row, inUse, onChange }: { row: ModelRow; inUse: boolean; onCh
 }
 
 export function ModelsView() {
-  const { snap, act, download } = useUI();
+  const { snap, act, download, toast } = useUI();
   const [library, setLibrary] = useState<Library | null>(null);
   const [filter, setFilter] = useState("");
-  const reload = () => void call<Library>("library").then(setLibrary);
+  const reload = () => void call<Library>("library").then(setLibrary).catch((e) => toast(String(e), "error"));
   useEffect(reload, [snap?.saved.models_dir, snap?.saved.model, snap?.running.download]);
   if (!snap) return null;
   const files = (library?.files ?? []).filter((f) => f.name.toLowerCase().includes(filter.toLowerCase()));
