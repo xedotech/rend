@@ -6,6 +6,10 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+#[cfg(target_arch = "x86_64")]
+mod simd;
 
 // From ggml's pinned b11160 ggml-common.h / ggml-quants.c. These are decoded
 // scalar values, not quantization or a substitute for GGML's optimized kernels.
@@ -94,6 +98,318 @@ impl WindowReader {
 /// count cannot change results — only latency.
 const MATVEC_MAX_THREADS: usize = 4;
 
+/// Raw pointer wrapper that is `Send + Sync` for scoped worker access.
+/// SAFETY contract: the referent must stay alive for the whole job
+/// (guaranteed because `RowPool::run` joins workers before returning) and,
+/// for mutable targets, every access must touch disjoint elements.
+#[derive(Clone, Copy)]
+struct SendPtr<T>(*const T);
+unsafe impl<T> Send for SendPtr<T> {}
+unsafe impl<T> Sync for SendPtr<T> {}
+
+/// One tensor's slice of a grouped row job. Outputs stay per-tensor.
+struct TensorRows {
+    tensor: TensorInfo,
+    row_bytes: usize,
+    rows: usize,
+    /// *mut f32 output slice base; each worker writes disjoint rows.
+    /// SAFETY: caller guarantees the buffer outlives the job (see SendPtr).
+    out: SendPtr<f32>,
+}
+
+/// Everything one parallel matvec (or same-input matvec group) needs, in
+/// fully owned/shared form so the persistent pool can hold it between
+/// wakeups.
+struct RowJob {
+    /// Mapped file bytes; when absent, workers read via their own window.
+    map: Option<std::sync::Arc<crate::mmap::MappedFile>>,
+    path: PathBuf,
+    file_bytes: u64,
+    /// Tensors sharing this job's activation/input, in call order.
+    tensors: Vec<TensorRows>,
+    /// Cumulative row starts, same length as `tensors`.
+    row_starts: Vec<usize>,
+    act: Option<std::sync::Arc<ActData>>,
+    /// Present only when the non-reference scalar dot is in use.
+    input: Option<std::sync::Arc<Vec<f32>>>,
+    /// *const AtomicBool cancellation flag shared with the caller.
+    cancel: SendPtr<AtomicBool>,
+    flat_rows: usize,
+    chunk_rows: usize,
+    total_chunks: usize,
+    next_chunk: std::sync::atomic::AtomicUsize,
+    /// First worker error wins; checked by the caller after the join.
+    error: std::sync::Mutex<Option<String>>,
+}
+
+/// A persistent pool of row workers: one `Condvar` job slot, work-stealing
+/// chunks via `next_chunk`, and the calling thread participates. This
+/// removes per-matvec thread spawn and (when mapped) per-matvec file opens.
+struct RowPool {
+    shared: std::sync::Arc<PoolShared>,
+    workers: usize,
+    _handles: Vec<std::thread::JoinHandle<()>>,
+}
+
+struct PoolShared {
+    state: std::sync::Mutex<PoolState>,
+    job_cv: std::sync::Condvar,
+    done_cv: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct PoolState {
+    generation: u64,
+    job: Option<std::sync::Arc<RowJob>>,
+    finished_workers: usize,
+    expected_workers: usize,
+    shutdown: bool,
+}
+
+impl RowPool {
+    /// Spawns `workers` background threads. Fewer than one worker means no
+    /// pool benefit; callers then use the serial path.
+    fn spawn(workers: usize) -> Self {
+        let shared = std::sync::Arc::new(PoolShared {
+            state: std::sync::Mutex::new(PoolState::default()),
+            job_cv: std::sync::Condvar::new(),
+            done_cv: std::sync::Condvar::new(),
+        });
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            let shared = shared.clone();
+            if let Ok(h) = std::thread::Builder::new().spawn(move || worker_loop(shared)) {
+                handles.push(h);
+            }
+        }
+        let workers = handles.len();
+        Self {
+            shared,
+            workers,
+            _handles: handles,
+        }
+    }
+
+    fn workers(&self) -> usize {
+        self.workers
+    }
+
+    /// Publishes `job`, works on it from the calling thread too, then waits
+    /// until every pool worker has drained the chunk list. Returns the first
+    /// worker error, if any.
+    fn run(&self, job: RowJob) -> Result<(), String> {
+        let job = std::sync::Arc::new(job);
+        {
+            let mut st = self.shared.state.lock().map_err(|_| "pool poisoned")?;
+            st.finished_workers = 0;
+            st.expected_workers = self.workers;
+            st.job = Some(job.clone());
+            st.generation += 1;
+        }
+        self.shared.job_cv.notify_all();
+        // The calling thread pulls chunks too: worker count + 1 in effect.
+        let mut main_reader: Option<WindowReader> = None;
+        job.run_chunks(&mut main_reader);
+        {
+            let mut st = self.shared.state.lock().map_err(|_| "pool poisoned")?;
+            while st.finished_workers < st.expected_workers {
+                st = self.shared.done_cv.wait(st).map_err(|_| "pool poisoned")?;
+            }
+            st.job = None;
+        }
+        let err = job.error.lock().map_err(|_| "pool error poisoned")?.take();
+        match err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for RowPool {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.shared.state.lock() {
+            st.shutdown = true;
+        }
+        self.shared.job_cv.notify_all();
+        // Handles are joined lazily; detached threads exit on their own.
+    }
+}
+
+impl RowJob {
+    /// Fetch-add chunk loop shared by pool workers and the calling thread.
+    /// SAFETY: `out`/`cancel` pointers are valid for the job duration
+    /// (enforced by `RowPool::run`'s join) and each row index is written by
+    /// exactly one chunk.
+    fn run_chunks(&self, reader: &mut Option<WindowReader>) {
+        let mut failed = false;
+        loop {
+            let chunk = self.next_chunk.fetch_add(1, Ordering::Relaxed);
+            if chunk >= self.total_chunks || failed {
+                break;
+            }
+            let start = chunk * self.chunk_rows;
+            let end = (start + self.chunk_rows).min(self.flat_rows);
+            // Bulk-prefetch this chunk, then the *next* chunk's encoded
+            // range while this one computes; hides page-fault latency on
+            // cold or evicted pages.
+            if let Some(m) = &self.map {
+                self.prefetch_rows(m, start, end, 24 << 20);
+                if end < self.flat_rows {
+                    let ahead_end = (end + self.chunk_rows).min(self.flat_rows);
+                    self.prefetch_rows(m, end, ahead_end, 8 << 20);
+                }
+            }
+            for row in start..end {
+                // SAFETY: cancel pointer is alive for the job (join).
+                if unsafe { &*self.cancel.0 }.load(Ordering::Relaxed) {
+                    failed = true;
+                    self.record_error("cancelled during tensor calculation");
+                    break;
+                }
+                if let Err(e) = self.compute_row(row, reader) {
+                    failed = true;
+                    self.record_error(&e);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn record_error(&self, e: &str) {
+        if let Ok(mut slot) = self.error.lock() {
+            if slot.is_none() {
+                *slot = Some(e.to_string());
+            }
+        }
+    }
+
+    /// Lazily opens this worker's persistent reader on the file path.
+    fn ensure_reader<'a>(
+        &self,
+        reader: &'a mut Option<WindowReader>,
+    ) -> Result<&'a mut WindowReader, String> {
+        if reader.is_none() {
+            *reader = Some(WindowReader::new(&self.path, self.file_bytes)?);
+        }
+        reader
+            .as_mut()
+            .ok_or_else(|| "row worker missing file reader".to_string())
+    }
+
+    /// Maps a flat row index to (tensor, local row). Cumulative bounds are
+    /// tiny (<= 4 tensors), so a linear scan is fastest.
+    fn locate(&self, flat: usize) -> (usize, usize) {
+        let mut t = 0;
+        while t + 1 < self.row_starts.len() && flat >= self.row_starts[t + 1] {
+            t += 1;
+        }
+        (t, flat - self.row_starts[t])
+    }
+
+    /// Prefetches the encoded byte ranges of flat rows `start..end`, which
+    /// may span tensors.
+    fn prefetch_rows(&self, m: &crate::mmap::MappedFile, start: usize, end: usize, cap: usize) {
+        for (t, tr) in self.tensors.iter().enumerate() {
+            let t_start = self.row_starts[t];
+            let t_end = t_start + tr.rows;
+            let lo = start.max(t_start);
+            let hi = end.min(t_end);
+            if lo < hi {
+                let off = tr.tensor.offset + (lo - t_start) as u64 * tr.row_bytes as u64;
+                m.prefetch(off, ((hi - lo) * tr.row_bytes).min(cap));
+            }
+        }
+    }
+
+    fn compute_row(&self, flat: usize, reader: &mut Option<WindowReader>) -> Result<(), String> {
+        let (t, row) = self.locate(flat);
+        let tr = &self.tensors[t];
+        let row_offset = tensor_row_offset(&tr.tensor, row, tr.row_bytes)?;
+        let encoded: &[u8] = match &self.map {
+            Some(m) => map_slice(m.as_slice(), row_offset, tr.row_bytes)?,
+            None => self
+                .ensure_reader(reader)?
+                .bytes_at(row_offset, tr.row_bytes)?,
+        };
+        let value = match &self.act {
+            Some(act) => dot_row_reference(encoded, tr.tensor.ggml_type, act)?,
+            None => dot_row(
+                encoded,
+                tr.tensor.ggml_type,
+                self.input
+                    .as_deref()
+                    .ok_or("row job missing input vector")?,
+            )?,
+        };
+        // SAFETY: (tensor, row) pairs are unique across chunks; buffers are
+        // alive for the job.
+        unsafe {
+            *(tr.out.0 as *mut f32).add(row) = value;
+        }
+        Ok(())
+    }
+}
+
+fn worker_loop(shared: std::sync::Arc<PoolShared>) {
+    let mut seen = 0_u64;
+    // Persistent per-worker reader reused across jobs (file source only).
+    let mut reader: Option<WindowReader> = None;
+    loop {
+        let job = {
+            let mut st = match shared.state.lock() {
+                Ok(st) => st,
+                Err(_) => return,
+            };
+            loop {
+                if st.shutdown {
+                    return;
+                }
+                if let Some(job) = &st.job {
+                    if st.generation != seen {
+                        seen = st.generation;
+                        break job.clone();
+                    }
+                }
+                st = match shared.job_cv.wait(st) {
+                    Ok(st) => st,
+                    Err(_) => return,
+                };
+            }
+        };
+        // A panicking row path must never deadlock the caller: catch it,
+        // record an error, and still count this worker as finished.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            job.run_chunks(&mut reader);
+        }))
+        .map_err(|_| job.record_error("matvec worker panicked"));
+        if let Ok(mut st) = shared.state.lock() {
+            st.finished_workers += 1;
+            if st.finished_workers >= st.expected_workers {
+                shared.done_cv.notify_all();
+            }
+        }
+    }
+}
+
+/// Cumulative wall time inside [`WindowModel::matvec`], for diagnostics.
+static MATVEC_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static MATVEC_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Total nanoseconds spent inside matvec calls so far, plus call count.
+/// Process-global diagnostic; not part of the budget contract.
+pub fn matvec_stats() -> (u64, u64) {
+    (
+        MATVEC_NANOS.load(Ordering::Relaxed),
+        MATVEC_CALLS.load(Ordering::Relaxed),
+    )
+}
+
+/// Resets the diagnostic counters; used by tests and benchmark runs.
+pub fn reset_matvec_stats() {
+    MATVEC_NANOS.store(0, Ordering::Relaxed);
+    MATVEC_CALLS.store(0, Ordering::Relaxed);
+}
+
 fn matvec_threads(rows: usize, columns: usize) -> usize {
     if rows.saturating_mul(columns) < 262_144 {
         return 1;
@@ -111,9 +427,13 @@ fn matvec_threads(rows: usize, columns: usize) -> usize {
 }
 
 /// Directory/allocator memory is still outside `BudgetTracker` leases.
+/// The optional file mapping is page-cache, likewise outside the lease
+/// scope; it only replaces how encoded bytes are reached.
 pub struct WindowModel {
     path: PathBuf,
     reader: WindowReader,
+    map: Option<std::sync::Arc<crate::mmap::MappedFile>>,
+    pool: RowPool,
     index: Index,
     reference_activation_rounding: bool,
 }
@@ -123,6 +443,22 @@ impl WindowModel {
         let mut file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
         let index = gguf_index::read_from(&mut file)?;
         let file_bytes = index.file_bytes;
+        // Read-only whole-file map: encoded rows then cost zero syscalls and
+        // zero copies. `REND_NO_MMAP` forces the read-window path (fallback
+        // also applies automatically wherever mapping is unsupported).
+        let map = if std::env::var_os("REND_NO_MMAP").is_some() {
+            None
+        } else {
+            crate::mmap::MappedFile::open(path)
+                .ok()
+                .map(std::sync::Arc::new)
+        };
+        // One worker per additional logical CPU beyond the caller, bounded
+        // by MATVEC_MAX_THREADS. A zero-worker pool falls back to serial.
+        let workers = std::thread::available_parallelism()
+            .map(|n| n.get().saturating_sub(1))
+            .unwrap_or(0)
+            .min(MATVEC_MAX_THREADS - 1);
         Ok(Self {
             path: path.to_path_buf(),
             reader: WindowReader {
@@ -132,13 +468,19 @@ impl WindowModel {
                 scratch_start: 0,
                 scratch_len: 0,
             },
+            map,
+            pool: RowPool::spawn(workers),
             index,
             reference_activation_rounding: false,
         })
     }
 
-    /// Returns the `len` encoded bytes at `offset` through the sliding window.
+    /// Returns the `len` encoded bytes at `offset` through the mapping when
+    /// present, else the sliding read window.
     fn bytes_at(&mut self, offset: u64, len: usize) -> Result<&[u8], String> {
+        if let Some(map) = &self.map {
+            return map_slice(map.as_slice(), offset, len);
+        }
         self.reader.bytes_at(offset, len)
     }
 
@@ -161,79 +503,153 @@ impl WindowModel {
         budget: &'a BudgetTracker,
         cancel: &AtomicBool,
     ) -> Result<WindowOutput<'a>, String> {
+        Ok(self
+            .matvec_multi(&[name], input, budget, cancel)?
+            .into_iter()
+            .next()
+            .ok_or("matvec produced no output")?)
+    }
+
+    /// Several matvecs sharing one input vector: the activation is
+    /// quantized once for all tensors in the same kernel family and rows
+    /// are distributed over one flat job, so small tensors (e.g. K/V
+    /// projections) ride along with large ones instead of running serial.
+    /// Per-row math is unchanged, so results are bit-identical to calling
+    /// [`WindowModel::matvec`] for each name.
+    pub fn matvec_multi<'a>(
+        &mut self,
+        names: &[&str],
+        input: &[f32],
+        budget: &'a BudgetTracker,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<WindowOutput<'a>>, String> {
+        if names.is_empty() {
+            return Err("matvec group needs at least one tensor".into());
+        }
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled before tensor calculation".into());
         }
-        let tensor = self.tensor(name)?.clone();
-        let (columns, rows, row_bytes) = shape(&tensor)?;
-        check_input(input, columns, name)?;
-        let act = if self.reference_activation_rounding && tensor.ggml_type != 0 {
-            Some(quantize_activation(input, tensor.ggml_type, budget)?)
+        let _matvec_timer = Instant::now();
+        MATVEC_CALLS.fetch_add(names.len() as u64, Ordering::Relaxed);
+        let mut tensors = Vec::with_capacity(names.len());
+        let mut types = Vec::with_capacity(names.len());
+        for name in names {
+            let tensor = self.tensor(name)?.clone();
+            let (columns, _rows, _row_bytes) = shape(&tensor)?;
+            check_input(input, columns, name)?;
+            types.push(tensor.ggml_type);
+            tensors.push(tensor);
+        }
+        // Mixed activation families can't share one quantization; run the
+        // members individually instead (identical math, just slower).
+        if self.reference_activation_rounding
+            && !(types.iter().all(|t| matches!(t, 2 | 6 | 7 | 8 | 20))
+                || types.iter().all(|t| matches!(t, 12 | 13)))
+            && names.len() > 1
+        {
+            return names
+                .iter()
+                .map(|name| self.matvec(name, input, budget, cancel))
+                .collect();
+        }
+        let (act, _act_lease) =
+            if self.reference_activation_rounding && types.iter().all(|&t| t != 0) {
+                let (data, lease) = quantize_activation_union(input, &types, budget)?;
+                (Some(std::sync::Arc::new(data)), Some(lease))
+            } else {
+                (None, None)
+            };
+        let mut tensor_rows = Vec::with_capacity(tensors.len());
+        let mut row_starts = Vec::with_capacity(tensors.len());
+        let mut outputs = Vec::with_capacity(tensors.len());
+        let mut leases = Vec::with_capacity(tensors.len());
+        let mut flat_rows = 0_usize;
+        let mut columns = 0_usize;
+        for tensor in &tensors {
+            let (cols, rows, row_bytes) = shape(tensor)?;
+            columns = cols;
+            let output_bytes = rows.checked_mul(4).ok_or("output size overflow")?;
+            let lease = budget
+                .try_admit(Material::Activations, output_bytes as u64)
+                .map_err(|e| format!("output admission rejected: {e:?}"))?;
+            let mut out = vec![0_f32; rows];
+            tensor_rows.push(TensorRows {
+                tensor: tensor.clone(),
+                row_bytes,
+                rows,
+                out: SendPtr(out.as_mut_ptr()),
+            });
+            row_starts.push(flat_rows);
+            flat_rows += rows;
+            outputs.push(out);
+            leases.push(lease);
+        }
+        let threads = matvec_threads(flat_rows, columns);
+        let map = self.map.as_deref().map(crate::mmap::MappedFile::as_slice);
+        // Owned scratch bytes are only needed when there is no mapping;
+        // the lease always reflects the real allocation.
+        let _scratch_lease = if map.is_none() {
+            Some(
+                budget
+                    .try_admit(Material::Weights, (SCRATCH_CAP * threads) as u64)
+                    .map_err(|e| format!("scratch admission rejected: {e:?}"))?,
+            )
         } else {
             None
         };
-        let output_bytes = rows.checked_mul(4).ok_or("output size overflow")?;
-        let threads = matvec_threads(rows, columns);
-        let _scratch_lease = budget
-            .try_admit(Material::Weights, (SCRATCH_CAP * threads) as u64)
-            .map_err(|e| format!("scratch admission rejected: {e:?}"))?;
-        let output_lease = budget
-            .try_admit(Material::Activations, output_bytes as u64)
-            .map_err(|e| format!("output admission rejected: {e:?}"))?;
-        let mut output = vec![0_f32; rows];
-        if threads <= 1 {
-            for (row, value) in output.iter_mut().enumerate() {
-                if cancel.load(Ordering::Relaxed) {
-                    return Err("cancelled during tensor calculation".into());
-                }
-                let row_offset = tensor_row_offset(&tensor, row, row_bytes)?;
-                let encoded = self.bytes_at(row_offset, row_bytes)?;
-                *value = match &act {
-                    Some(act) => dot_row_reference(encoded, tensor.ggml_type, act)?,
-                    None => dot_row(encoded, tensor.ggml_type, input)?,
-                };
-            }
-        } else {
+        if threads > 1 && self.pool.workers() > 0 {
             // Row outputs are independent, so parallel chunks are
             // bit-for-bit identical to the serial order.
-            let chunk = rows.div_ceil(threads);
-            let path = self.path.clone();
-            let file_bytes = self.index.file_bytes;
-            let act_ref = act.as_ref();
-            std::thread::scope(|s| {
-                let mut handles = Vec::new();
-                for (i, out_chunk) in output.chunks_mut(chunk).enumerate() {
-                    let base = i * chunk;
-                    let path = path.clone();
-                    let tensor = tensor.clone();
-                    handles.push(s.spawn(move || -> Result<(), String> {
-                        let mut reader = WindowReader::new(&path, file_bytes)?;
-                        for (j, value) in out_chunk.iter_mut().enumerate() {
-                            if cancel.load(Ordering::Relaxed) {
-                                return Err("cancelled during tensor calculation".into());
-                            }
-                            let row_offset = tensor_row_offset(&tensor, base + j, row_bytes)?;
-                            let encoded = reader.bytes_at(row_offset, row_bytes)?;
-                            *value = match act_ref {
-                                Some(act) => dot_row_reference(encoded, tensor.ggml_type, act)?,
-                                None => dot_row(encoded, tensor.ggml_type, input)?,
-                            };
-                        }
-                        Ok(())
-                    }));
+            let participants = self.pool.workers() + 1;
+            let chunk_rows = flat_rows.div_ceil(participants);
+            let job = RowJob {
+                map: self.map.clone(),
+                path: self.path.clone(),
+                file_bytes: self.index.file_bytes,
+                tensors: tensor_rows,
+                row_starts,
+                act: act.clone(),
+                input: if act.is_none() {
+                    Some(std::sync::Arc::new(input.to_vec()))
+                } else {
+                    None
+                },
+                cancel: SendPtr(cancel as *const AtomicBool),
+                flat_rows,
+                chunk_rows,
+                total_chunks: flat_rows.div_ceil(chunk_rows),
+                next_chunk: std::sync::atomic::AtomicUsize::new(0),
+                error: std::sync::Mutex::new(None),
+            };
+            self.pool.run(job)?;
+        } else {
+            for tr in &tensor_rows {
+                for row in 0..tr.rows {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err("cancelled during tensor calculation".into());
+                    }
+                    let row_offset = tensor_row_offset(&tr.tensor, row, tr.row_bytes)?;
+                    let encoded = match map {
+                        Some(m) => map_slice(m, row_offset, tr.row_bytes)?,
+                        None => self.reader.bytes_at(row_offset, tr.row_bytes)?,
+                    };
+                    // SAFETY: outputs were allocated above and stay alive;
+                    // each row index is unique.
+                    unsafe {
+                        *(tr.out.0 as *mut f32).add(row) = match &act {
+                            Some(act) => dot_row_reference(encoded, tr.tensor.ggml_type, act)?,
+                            None => dot_row(encoded, tr.tensor.ggml_type, input)?,
+                        };
+                    }
                 }
-                for handle in handles {
-                    handle
-                        .join()
-                        .map_err(|_| "matvec worker panicked".to_string())??;
-                }
-                Ok::<(), String>(())
-            })?;
+            }
         }
-        Ok(LeasedVector {
-            values: output,
-            _lease: output_lease,
-        })
+        MATVEC_NANOS.fetch_add(_matvec_timer.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        Ok(outputs
+            .into_iter()
+            .zip(leases)
+            .map(|(values, _lease)| LeasedVector { values, _lease })
+            .collect())
     }
 
     /// Reads one tensor row into an admitted activation vector. The encoded
@@ -253,9 +669,15 @@ impl WindowModel {
         if row >= rows {
             return Err(format!("{name}: row {row} outside {rows} rows"));
         }
-        let _scratch_lease = budget
-            .try_admit(Material::Weights, SCRATCH_CAP as u64)
-            .map_err(|e| format!("scratch admission rejected: {e:?}"))?;
+        let _scratch_lease = if self.map.is_none() {
+            Some(
+                budget
+                    .try_admit(Material::Weights, SCRATCH_CAP as u64)
+                    .map_err(|e| format!("scratch admission rejected: {e:?}"))?,
+            )
+        } else {
+            None
+        };
         let mut output = LeasedVector::zeros(budget, Material::Activations, columns)?;
         let row_offset = tensor_row_offset(&tensor, row, row_bytes)?;
         let encoded = self.bytes_at(row_offset, row_bytes)?.to_vec();
@@ -307,16 +729,22 @@ impl WindowModel {
         if row >= rows {
             return Err(format!("{name}: row {row} outside {rows} rows"));
         }
-        let _scratch_lease = budget
-            .try_admit(Material::Weights, SCRATCH_CAP as u64)
-            .map_err(|e| format!("scratch admission rejected: {e:?}"))?;
+        let _scratch_lease = if self.map.is_none() {
+            Some(
+                budget
+                    .try_admit(Material::Weights, SCRATCH_CAP as u64)
+                    .map_err(|e| format!("scratch admission rejected: {e:?}"))?,
+            )
+        } else {
+            None
+        };
         let _output_lease = budget
             .try_admit(Material::Activations, 4)
             .map_err(|e| format!("row output admission rejected: {e:?}"))?;
         let row_offset = tensor_row_offset(&tensor, row, row_bytes)?;
         let encoded = self.bytes_at(row_offset, row_bytes)?.to_vec();
         if self.reference_activation_rounding && tensor.ggml_type != 0 {
-            let act = quantize_activation(input, tensor.ggml_type, budget)?;
+            let (act, _lease) = quantize_activation(input, tensor.ggml_type, budget)?;
             dot_row_reference(&encoded, tensor.ggml_type, &act)
         } else {
             dot_row(&encoded, tensor.ggml_type, input)
@@ -329,6 +757,17 @@ impl WindowModel {
             .get(name)
             .ok_or_else(|| format!("tensor {name} not found"))
     }
+}
+
+/// Slice `len` bytes at `offset` out of a mapped file, with the same
+/// bounds contract as `WindowReader::bytes_at`.
+fn map_slice(map: &[u8], offset: u64, len: usize) -> Result<&[u8], String> {
+    let start = usize::try_from(offset).map_err(|_| "tensor offset too large")?;
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| "tensor row offset overflow".to_string())?;
+    map.get(start..end)
+        .ok_or_else(|| "tensor row outside mapped file".to_string())
 }
 
 fn tensor_row_offset(tensor: &TensorInfo, row: usize, row_bytes: usize) -> Result<u64, String> {
@@ -402,21 +841,22 @@ fn block_format(ggml_type: u32) -> Result<(usize, usize), String> {
 // Q8_1 or Q8_K, then accumulate integer dot products and apply the f32
 // block scales through an eight-lane accumulator. The integer sums are
 // exact; the only remaining approximation is f32 lane ordering.
-enum ActQuant<'a> {
+/// Owned activation quantization data; the admission lease is returned to
+/// the caller separately so this stays plain `Send` data a worker pool can
+/// share across matvec jobs.
+enum ActData {
     /// Q8_0 blocks of 32; `sums` holds the Q8_1 block sums only when the
     /// weight type is Q5_1 (GGML type 7).
     Q8 {
         qs: Vec<i8>,
         d8: Vec<f32>,
         sums: Vec<f32>,
-        _lease: Lease<'a>,
     },
     /// Q8_K super-blocks of 256 with per-16 int sums.
     Q8K {
         qs: Vec<i8>,
         d8: Vec<f32>,
         bsums: Vec<i32>,
-        _lease: Lease<'a>,
     },
 }
 
@@ -424,14 +864,28 @@ fn quantize_activation<'a>(
     input: &[f32],
     weight_type: u32,
     budget: &'a BudgetTracker,
-) -> Result<ActQuant<'a>, String> {
-    match weight_type {
-        2 | 6 | 7 | 8 | 20 => {
+) -> Result<(ActData, Lease<'a>), String> {
+    quantize_activation_union(input, &[weight_type], budget)
+}
+
+/// Quantizes one input for a group of weight types sharing the same
+/// activation family. `with_sums` is on when any member needs the Q8_1
+/// block sums (GGML type 7); extra sums are inert for other members.
+fn quantize_activation_union<'a>(
+    input: &[f32],
+    weight_types: &[u32],
+    budget: &'a BudgetTracker,
+) -> Result<(ActData, Lease<'a>), String> {
+    let all_q8 = weight_types.iter().all(|t| matches!(t, 2 | 6 | 7 | 8 | 20));
+    let all_q8k = weight_types.iter().all(|t| matches!(t, 12 | 13));
+    let weight_type = weight_types[0];
+    match (all_q8, all_q8k) {
+        (true, _) => {
             if !input.len().is_multiple_of(32) {
                 return Err("activation width is not a complete Q8 block".into());
             }
             let blocks = input.len() / 32;
-            let with_sums = weight_type == 7;
+            let with_sums = weight_types.contains(&7);
             let mut qs = vec![0_i8; input.len()];
             let mut d8 = vec![0_f32; blocks];
             let mut sums = vec![0_f32; if with_sums { blocks } else { 0 }];
@@ -454,14 +908,9 @@ fn quantize_activation<'a>(
             let lease = budget
                 .try_admit(Material::Activations, bytes as u64)
                 .map_err(|e| format!("Q8 activation admission rejected: {e:?}"))?;
-            Ok(ActQuant::Q8 {
-                qs,
-                d8,
-                sums,
-                _lease: lease,
-            })
+            Ok((ActData::Q8 { qs, d8, sums }, lease))
         }
-        12 | 13 => {
+        (_, true) => {
             if !input.len().is_multiple_of(256) {
                 return Err("activation width is not a complete Q8_K block".into());
             }
@@ -494,12 +943,7 @@ fn quantize_activation<'a>(
             let lease = budget
                 .try_admit(Material::Activations, bytes as u64)
                 .map_err(|e| format!("Q8_K activation admission rejected: {e:?}"))?;
-            Ok(ActQuant::Q8K {
-                qs,
-                d8,
-                bsums,
-                _lease: lease,
-            })
+            Ok((ActData::Q8K { qs, d8, bsums }, lease))
         }
         _ => Err(format!(
             "GGML type {weight_type} has no reference activation kernel"
@@ -554,14 +998,12 @@ fn hsum8(acc: [f32; 8]) -> f32 {
     (r[0] + r[2]) + (r[1] + r[3])
 }
 
-fn dot_row_reference(encoded: &[u8], ggml_type: u32, act: &ActQuant) -> Result<f32, String> {
+fn dot_row_reference(encoded: &[u8], ggml_type: u32, act: &ActData) -> Result<f32, String> {
     match (ggml_type, act) {
-        (2 | 6 | 7 | 8 | 20, ActQuant::Q8 { qs, d8, sums, .. }) => {
+        (2 | 6 | 7 | 8 | 20, ActData::Q8 { qs, d8, sums }) => {
             dot_q8_row(encoded, ggml_type, qs, d8, sums)
         }
-        (12 | 13, ActQuant::Q8K { qs, d8, bsums, .. }) => {
-            dot_q8k_row(encoded, ggml_type, qs, d8, bsums)
-        }
+        (12 | 13, ActData::Q8K { qs, d8, bsums }) => dot_q8k_row(encoded, ggml_type, qs, d8, bsums),
         _ => Err("weight and activation kernel formats disagree".into()),
     }
 }
@@ -580,6 +1022,25 @@ fn dot_q8_row(
     if !encoded.len().is_multiple_of(block_bytes) || encoded.len() / block_bytes * 32 != qs.len() {
         return Err("encoded row and Q8 activation dimensions disagree".into());
     }
+    #[cfg(target_arch = "x86_64")]
+    if simd::available() {
+        // SAFETY: feature check is the function contract; lengths were
+        // validated above.
+        return unsafe { simd::dot_q8_row(encoded, ggml_type, qs, d8, sums) };
+    }
+    dot_q8_row_scalar(encoded, ggml_type, qs, d8, sums)
+}
+
+// Scalar form of the Q8-activation row dot, kept as the portable fallback
+// and as the reference oracle for the AVX2 kernel tests.
+fn dot_q8_row_scalar(
+    encoded: &[u8],
+    ggml_type: u32,
+    qs: &[i8],
+    d8: &[f32],
+    sums: &[f32],
+) -> Result<f32, String> {
+    let (_, block_bytes) = block_format(ggml_type)?;
     let mut acc = [0_f32; 8];
     let mut acc_odd = [0_f32; 8];
     let mut summs = 0_f32;
@@ -667,6 +1128,25 @@ fn dot_q8k_row(
     if !encoded.len().is_multiple_of(block_bytes) || encoded.len() / block_bytes * 256 != qs.len() {
         return Err("encoded row and Q8_K activation dimensions disagree".into());
     }
+    #[cfg(target_arch = "x86_64")]
+    if simd::available() {
+        // SAFETY: feature check is the function contract; lengths were
+        // validated above.
+        return unsafe { simd::dot_q8k_row(encoded, ggml_type, qs, d8, bsums) };
+    }
+    dot_q8k_row_scalar(encoded, ggml_type, qs, d8, bsums)
+}
+
+// Scalar form of the Q8_K-activation row dot (portable fallback and test
+// oracle for the AVX2 kernel).
+fn dot_q8k_row_scalar(
+    encoded: &[u8],
+    ggml_type: u32,
+    qs: &[i8],
+    d8: &[f32],
+    bsums: &[i32],
+) -> Result<f32, String> {
+    let block_bytes = if ggml_type == 12 { 144 } else { 176 };
     let mut acc = [0_f32; 8];
     let mut acc_m = [0_f32; 4];
     let mut summs = 0_f32;
@@ -990,7 +1470,8 @@ mod tests {
             127.0, 0.5, 1.5, 2.5, -0.5, -1.5, -2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
         ];
-        let ActQuant::Q8 { qs, d8, sums, .. } = quantize_activation(&input, 8, &budget).unwrap()
+        let (ActData::Q8 { qs, d8, sums }, _lease) =
+            quantize_activation(&input, 8, &budget).unwrap()
         else {
             panic!("expected Q8 activation");
         };
@@ -1005,7 +1486,8 @@ mod tests {
         let mut input = [0_f32; 256];
         input[0] = -256.0;
         input[16] = 8.0;
-        let ActQuant::Q8K { qs, d8, bsums, .. } = quantize_activation(&input, 12, &budget).unwrap()
+        let (ActData::Q8K { qs, d8, bsums }, _lease) =
+            quantize_activation(&input, 12, &budget).unwrap()
         else {
             panic!("expected Q8_K activation");
         };
@@ -1028,7 +1510,7 @@ mod tests {
         let mut q4 = [0_u8; 18];
         q4[..2].copy_from_slice(&0x3c00_u16.to_le_bytes()); // d = 1.0
         q4[2] = 0x10; // element 0 = -8, element 16 = -7
-        let act = quantize_activation(&input, 2, &budget).unwrap();
+        let (act, _lease) = quantize_activation(&input, 2, &budget).unwrap();
         assert_eq!(
             dot_row_reference(&q4, 2, &act).unwrap(),
             dot_row(&q4, 2, &input).unwrap()
@@ -1039,7 +1521,7 @@ mod tests {
         q8w[2] = 3;
         q8w[3] = (-2_i8) as u8;
         q8w[18] = 5;
-        let act = quantize_activation(&input, 8, &budget).unwrap();
+        let (act, _lease) = quantize_activation(&input, 8, &budget).unwrap();
         assert_eq!(
             dot_row_reference(&q8w, 8, &act).unwrap(),
             dot_row(&q8w, 8, &input).unwrap()
@@ -1056,7 +1538,7 @@ mod tests {
         let mut q5_1 = [0_u8; 24];
         q5_1[..2].copy_from_slice(&0x3c00_u16.to_le_bytes());
         q5_1[2..4].copy_from_slice(&0x3c00_u16.to_le_bytes());
-        let act = quantize_activation(&input, 7, &budget).unwrap();
+        let (act, _lease) = quantize_activation(&input, 7, &budget).unwrap();
         assert_eq!(dot_row_reference(&q5_1, 7, &act).unwrap(), 127.0);
     }
 
@@ -1069,7 +1551,7 @@ mod tests {
         q4_k[..2].copy_from_slice(&0x3c00_u16.to_le_bytes()); // d = 1.0
         q4_k[2..4].copy_from_slice(&0x3c00_u16.to_le_bytes()); // dmin = 1.0
         q4_k[8] = 2; // first subblock minimum, all scales zero
-        let act = quantize_activation(&input, 12, &budget).unwrap();
+        let (act, _lease) = quantize_activation(&input, 12, &budget).unwrap();
         // -d8 * dmin * (min0 * (bsums[0] + bsums[1])) = 1 * (2 * -127)
         assert_eq!(dot_row_reference(&q4_k, 12, &act).unwrap(), -254.0);
     }
@@ -1080,5 +1562,91 @@ mod tests {
         let input = [1.0_f32; 32];
         assert!(quantize_activation(&input, 12, &budget).is_err());
         assert!(quantize_activation(&input, 0, &budget).is_err());
+    }
+
+    /// Deterministic synthetic row: `blocks` encoded blocks with valid f16
+    /// scales and pseudo-random quant payloads, plus a matching activation.
+    fn synthetic_row(
+        ggml_type: u32,
+        blocks: usize,
+        seed: u64,
+        budget: &BudgetTracker,
+    ) -> (Vec<u8>, Vec<f32>, ActData) {
+        let (elements, block_bytes) = block_format(ggml_type).unwrap();
+        let mut rng = seed;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let mut row = vec![0_u8; blocks * block_bytes];
+        for block in row.chunks_exact_mut(block_bytes) {
+            for v in block.iter_mut() {
+                *v = next() as u8;
+            }
+            // Finite f16 scale(s): d = 1.0, secondary (min) = 0.5.
+            block[0..2].copy_from_slice(&0x3c00_u16.to_le_bytes());
+            if block_bytes > 4 {
+                block[2..4].copy_from_slice(&0x3800_u16.to_le_bytes());
+            }
+        }
+        let input: Vec<f32> = (0..blocks * elements)
+            .map(|_| (next() % 4000) as f32 / 997.0 - 2.0)
+            .collect();
+        let (act, _lease) = quantize_activation(&input, ggml_type, budget).unwrap();
+        (row, input, act)
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn avx2_q8_kernels_bit_match_scalar() {
+        if !simd::available() {
+            return;
+        }
+        let budget = test_budget();
+        for ggml_type in [2_u32, 6, 7, 8, 20] {
+            for (blocks, seed) in [(1, 0x1234_u64), (7, 0xdead_beef), (28, 0xc0ff_ee11)] {
+                let (row, _input, act) = synthetic_row(ggml_type, blocks, seed, &budget);
+                let ActData::Q8 { qs, d8, sums } = &act else {
+                    panic!("type {ggml_type} must use Q8 activation");
+                };
+                let scalar = dot_q8_row_scalar(&row, ggml_type, qs, d8, sums).unwrap();
+                // SAFETY: availability checked above; lengths validated by
+                // the synthetic row shape.
+                let vector = unsafe { simd::dot_q8_row(&row, ggml_type, qs, d8, sums) }.unwrap();
+                assert_eq!(
+                    scalar.to_bits(),
+                    vector.to_bits(),
+                    "type {ggml_type} blocks {blocks}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn avx2_q8k_kernels_bit_match_scalar() {
+        if !simd::available() {
+            return;
+        }
+        let budget = test_budget();
+        for ggml_type in [12_u32, 13] {
+            for (blocks, seed) in [(1, 0x99_u64), (5, 0xf00d_d00d)] {
+                let (row, _input, act) = synthetic_row(ggml_type, blocks, seed, &budget);
+                let ActData::Q8K { qs, d8, bsums } = &act else {
+                    panic!("type {ggml_type} must use Q8_K activation");
+                };
+                let scalar = dot_q8k_row_scalar(&row, ggml_type, qs, d8, bsums).unwrap();
+                // SAFETY: availability checked above; lengths validated by
+                // the synthetic row shape.
+                let vector = unsafe { simd::dot_q8k_row(&row, ggml_type, qs, d8, bsums) }.unwrap();
+                assert_eq!(
+                    scalar.to_bits(),
+                    vector.to_bits(),
+                    "type {ggml_type} blocks {blocks}"
+                );
+            }
+        }
     }
 }

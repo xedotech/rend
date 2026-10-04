@@ -1,0 +1,4 @@
+Hello! How can I help you today?
+Rend engine (experimental): 10 tokens in 31.8s (0.31 tok/s), KV 233472 bytes, owner peak 1107952 bytes. Scalar row-window decode; enforcement composes via `perf-launch --cap-mib`.
+rend-stats tokens=10 seconds=31.844 owner_peak=1107952 limit=67108864 weights=262144 kv=233472 activations=612336
+EXIT:0

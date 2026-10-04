@@ -153,6 +153,59 @@ impl<'a> QwenSession<'a> {
         self.step_with_trace(model, token_id, cancel, |_, _| {}, |_, _, _| {})
     }
 
+    /// Steps the transformer layers and KV cache without the output
+    /// projection. Prompt positions before the last never need logits —
+    /// the `output.weight` matvec (the largest tensor) is pure waste there.
+    /// Layer math, order and rounding are untouched, so downstream logits
+    /// are bit-identical.
+    fn step_prefill(
+        &mut self,
+        model: &mut WindowModel,
+        token_id: usize,
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        if self.position >= self.config.context {
+            return Err("token sequence exceeds Qwen context".into());
+        }
+        let mut hidden = model.read_row("token_embd.weight", token_id, self.budget, cancel)?;
+        if hidden.values.len() != self.config.embedding {
+            return Err("token embedding width does not match Qwen metadata".into());
+        }
+        for (layer, layer_kv) in self.kv.iter_mut().enumerate() {
+            let result = forward_layer(
+                model,
+                layer,
+                hidden,
+                AttentionContext {
+                    past: layer_kv,
+                    position: self.position,
+                },
+                &self.config,
+                self.budget,
+                cancel,
+                &mut |_, _, _| {},
+            )?;
+            if layer == 0 && self.position == 0 {
+                self.first_q_l2 = result.q_l2;
+            }
+            let FirstLayerResult {
+                hidden: next_hidden,
+                key,
+                value,
+                q_l2: _,
+                _kv_lease,
+            } = result;
+            layer_kv.push(LayerKv {
+                _key: key,
+                _value: value,
+                _lease: _kv_lease,
+            });
+            hidden = next_hidden;
+        }
+        self.position += 1;
+        Ok(())
+    }
+
     fn step_with_trace(
         &mut self,
         model: &mut WindowModel,
@@ -349,7 +402,10 @@ pub fn sequence_with_subops<'a>(
         logits = if index == last {
             Some(session.step_with_trace(model, token_id, cancel, &mut on_layer, &mut on_subop)?)
         } else {
-            Some(session.step(model, token_id, cancel)?)
+            // Intermediate positions only feed KV state; skip the output
+            // projection (bit-identical downstream logits).
+            session.step_prefill(model, token_id, cancel)?;
+            None
         };
     }
     let logits = logits.ok_or("no output logits")?;
@@ -426,8 +482,13 @@ pub fn generate_greedy_observed(
     }
     let mut next_id = 0;
     for (read, &token_id) in prompt_ids.iter().enumerate() {
-        let logits = session.step(model, token_id, cancel)?;
-        next_id = argmax(&logits.values)?.0;
+        if read + 1 == prompt_ids.len() {
+            let logits = session.step(model, token_id, cancel)?;
+            next_id = argmax(&logits.values)?.0;
+        } else {
+            // KV-only step: identical state, no output.weight matvec.
+            session.step_prefill(model, token_id, cancel)?;
+        }
         on_prompt(read + 1);
     }
     let mut generated = Vec::with_capacity(max_new_tokens);
@@ -469,11 +530,44 @@ fn forward_layer<'a>(
         cancel,
     )?;
     on_subop(layer, "attn_norm", &attention_input.values);
-    let mut q = projected_with_bias(
+    // Q/K/V share the same input activation: one grouped matvec quantizes
+    // it once and keeps the small K/V rows in parallel with Q's.
+    let mut qkv = model
+        .matvec_multi(
+            &[
+                &format!("{prefix}.attn_q.weight"),
+                &format!("{prefix}.attn_k.weight"),
+                &format!("{prefix}.attn_v.weight"),
+            ],
+            &attention_input.values,
+            budget,
+            cancel,
+        )?
+        .into_iter();
+    let mut q = qkv.next().ok_or("missing Q projection")?;
+    let mut k = qkv.next().ok_or("missing K projection")?;
+    let mut v = qkv.next().ok_or("missing V projection")?;
+    apply_bias(
         model,
-        &format!("{prefix}.attn_q"),
-        &attention_input.values,
+        &format!("{prefix}.attn_q.bias"),
+        &mut q.values,
         config.embedding,
+        budget,
+        cancel,
+    )?;
+    apply_bias(
+        model,
+        &format!("{prefix}.attn_k.bias"),
+        &mut k.values,
+        config.kv_width(),
+        budget,
+        cancel,
+    )?;
+    apply_bias(
+        model,
+        &format!("{prefix}.attn_v.bias"),
+        &mut v.values,
+        config.kv_width(),
         budget,
         cancel,
     )?;
@@ -494,22 +588,6 @@ fn forward_layer<'a>(
     )?;
     // Trace names match llama.cpp: Qcur/Kcur are post-RoPE.
     on_subop(layer, "Qcur", &q.values);
-    let mut k = projected_with_bias(
-        model,
-        &format!("{prefix}.attn_k"),
-        &attention_input.values,
-        config.kv_width(),
-        budget,
-        cancel,
-    )?;
-    let v = projected_with_bias(
-        model,
-        &format!("{prefix}.attn_v"),
-        &attention_input.values,
-        config.kv_width(),
-        budget,
-        cancel,
-    )?;
     on_subop(layer, "Vcur", &v.values);
     drop(attention_input);
     apply_rope(
@@ -561,19 +639,21 @@ fn forward_layer<'a>(
         cancel,
     )?;
     on_subop(layer, "ffn_norm", &ffn_input.values);
-    let mut gate = model.matvec(
-        &format!("{prefix}.ffn_gate.weight"),
-        &ffn_input.values,
-        budget,
-        cancel,
-    )?;
+    // gate/up share the same FFN input activation for the same reason.
+    let mut gate_up = model
+        .matvec_multi(
+            &[
+                &format!("{prefix}.ffn_gate.weight"),
+                &format!("{prefix}.ffn_up.weight"),
+            ],
+            &ffn_input.values,
+            budget,
+            cancel,
+        )?
+        .into_iter();
+    let mut gate = gate_up.next().ok_or("missing FFN gate projection")?;
+    let up = gate_up.next().ok_or("missing FFN up projection")?;
     on_subop(layer, "ffn_gate", &gate.values);
-    let up = model.matvec(
-        &format!("{prefix}.ffn_up.weight"),
-        &ffn_input.values,
-        budget,
-        cancel,
-    )?;
     on_subop(layer, "ffn_up", &up.values);
     if gate.values.len() != config.feed_forward || up.values.len() != config.feed_forward {
         return Err("Qwen feed-forward width disagrees with metadata".into());
@@ -791,21 +871,19 @@ fn normalized<'a>(
     Ok(output)
 }
 
-fn projected_with_bias<'a>(
+fn apply_bias(
     model: &mut WindowModel,
-    prefix: &str,
-    source: &[f32],
+    name: &str,
+    values: &mut [f32],
     expected: usize,
-    budget: &'a BudgetTracker,
+    budget: &BudgetTracker,
     cancel: &AtomicBool,
-) -> Result<LeasedVector<'a>, String> {
-    let mut projected = model.matvec(&format!("{prefix}.weight"), source, budget, cancel)?;
-    let bias = model.read_f32_vector(&format!("{prefix}.bias"), budget, cancel)?;
-    if projected.values.len() != expected || bias.values.len() != expected {
-        return Err(format!("{prefix}: projection width mismatch"));
+) -> Result<(), String> {
+    let bias = model.read_f32_vector(name, budget, cancel)?;
+    if values.len() != expected || bias.values.len() != expected {
+        return Err(format!("{name}: projection width mismatch"));
     }
-    add_in_place(&mut projected.values, &bias.values)?;
-    Ok(projected)
+    add_in_place(values, &bias.values)
 }
 
 fn add_in_place(target: &mut [f32], source: &[f32]) -> Result<(), String> {
