@@ -111,6 +111,9 @@ jobs:
           Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
           Start-Sleep -Seconds 5
           if (Test-Path (Join-Path $dir 'Rend.exe')) { throw 'uninstall left Rend.exe behind' }
+          foreach ($lnk in (Join-Path ([Environment]::GetFolderPath('Programs')) 'Rend.lnk'), (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Rend.lnk')) {
+            if (Test-Path -LiteralPath $lnk) { throw "uninstall left $lnk behind" }
+          }
       - name: Install, launch and remove the Linux installer in a clean container
         if: runner.os == 'Linux'
         run: |
