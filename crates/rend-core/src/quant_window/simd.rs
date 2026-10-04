@@ -217,6 +217,11 @@ pub(super) unsafe fn dot_q8k_row(
     d8: &[f32],
     bsums: &[i32],
 ) -> Result<f32, String> {
+    match ggml_type {
+        11 => return dot_q3k_row(encoded, qs, d8),
+        14 => return dot_q6k_row(encoded, qs, d8, bsums),
+        _ => {}
+    }
     let block_bytes = if ggml_type == 12 { 144 } else { 176 };
     let mut acc = _mm256_setzero_ps();
     let mut acc_m = [0_f32; 4];
@@ -282,4 +287,154 @@ pub(super) unsafe fn dot_q8k_row(
     } else {
         super::hsum8(acc_lanes) + summs
     })
+}
+
+/// One 32-element Q3_K group, mirroring ggml's AVX2 kernel: the 2 low
+/// bits from `qs` and the sign bit from `hmask` (unset → -4) are dotted
+/// with Q8 in separate `maddubs` passes and subtracted, then `madd` folds
+/// pairs into i32 lanes scaled by the group's two 16-wide sub-scales.
+///
+/// SAFETY: caller guarantees AVX2+FMA; `quants`/`hbits`/`x` are the block's
+/// slices; `sc` holds `[sc0, sc1]` for the group's two sub-blocks.
+#[target_feature(enable = "avx2")]
+unsafe fn q3k_group<const G: i32, const SHIFT: i32>(
+    hbits: __m256i,
+    quants: &[u8],
+    x: __m256i,
+    sc: [i16; 2],
+    sumi: __m256i,
+) -> __m256i {
+    let m3 = _mm256_set1_epi8(3);
+    let q3bits = _mm256_loadu_si256(quants.as_ptr().add((G / 4) as usize * 32) as *const __m256i);
+    let q3l = _mm256_and_si256(_mm256_srli_epi16::<SHIFT>(q3bits), m3);
+    let masked = _mm256_andnot_si256(hbits, _mm256_slli_epi16::<G>(_mm256_set1_epi8(1)));
+    let q3h = _mm256_slli_epi16::<2>(_mm256_srli_epi16::<G>(masked));
+    let q8s = _mm256_maddubs_epi16(q3h, x);
+    let mut p16 = _mm256_maddubs_epi16(q3l, x);
+    p16 = _mm256_sub_epi16(p16, q8s);
+    let sg = _mm256_set_epi16(
+        sc[1], sc[1], sc[1], sc[1], sc[1], sc[1], sc[1], sc[1], sc[0], sc[0], sc[0], sc[0], sc[0],
+        sc[0], sc[0], sc[0],
+    );
+    _mm256_add_epi32(sumi, _mm256_madd_epi16(sg, p16))
+}
+
+/// AVX2+FMA row dot for Q3_K super-blocks — same i32 lane partition as
+/// the scalar `dot_q3k_row_scalar`.
+///
+/// SAFETY: requires AVX2+FMA (via [`available`]). Lengths were validated.
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn dot_q3k_row(encoded: &[u8], qs: &[i8], d8: &[f32]) -> Result<f32, String> {
+    let mut acc = _mm256_setzero_ps();
+    for (b, block) in encoded.as_chunks::<110>().0.iter().enumerate() {
+        let d = d8[b] * finite_half_simd(&block[108..110])?;
+        let hbits = _mm256_loadu_si256(block.as_ptr() as *const __m256i);
+        let quants = &block[32..96];
+        let scales = super::q3k_scales(&block[96..108]);
+        let mut sumi = _mm256_setzero_si256();
+        macro_rules! group {
+            ($g:literal, $shift:literal) => {{
+                let x = _mm256_loadu_si256(qs.as_ptr().add(b * 256 + $g * 32) as *const __m256i);
+                let sc = [scales[2 * $g] as i16, scales[2 * $g + 1] as i16];
+                sumi = q3k_group::<$g, $shift>(hbits, quants, x, sc, sumi);
+            }};
+        }
+        group!(0, 0);
+        group!(1, 2);
+        group!(2, 4);
+        group!(3, 6);
+        group!(4, 0);
+        group!(5, 2);
+        group!(6, 4);
+        group!(7, 6);
+        acc = fma_lanes(acc, d, sumi);
+    }
+    let mut acc_lanes = [0_f32; 8];
+    _mm256_storeu_ps(acc_lanes.as_mut_ptr(), acc);
+    Ok(super::hsum8(acc_lanes))
+}
+
+/// One 32-element Q6_K group: the unsigned 6-bit weight (low nibble or
+/// high nibble of `ql`, plus 2 bits of `qh`) dots Q8 via `maddubs` — the
+/// -32 offset is not applied here but once per block through bsums.
+///
+/// SAFETY: caller guarantees AVX2+FMA and valid block slices.
+#[target_feature(enable = "avx2")]
+unsafe fn q6k_group<const J: usize, const K: i32>(
+    ql: &[u8],
+    qh: &[u8],
+    x: __m256i,
+    sc: [i16; 2],
+    sumi: __m256i,
+) -> __m256i {
+    let m3 = _mm256_set1_epi8(3);
+    let m15 = _mm256_set1_epi8(15);
+    let qhbits = _mm256_loadu_si256(qh.as_ptr().add(J * 32) as *const __m256i);
+    let q4bits =
+        _mm256_loadu_si256(ql.as_ptr().add(J * 64 + (K % 2) as usize * 32) as *const __m256i);
+    let lo = if K < 2 {
+        _mm256_and_si256(q4bits, m15)
+    } else {
+        _mm256_and_si256(_mm256_srli_epi16::<4>(q4bits), m15)
+    };
+    let hi = match K {
+        0 => _mm256_slli_epi16::<4>(_mm256_and_si256(qhbits, m3)),
+        1 => _mm256_slli_epi16::<2>(_mm256_and_si256(qhbits, _mm256_set1_epi8(12))),
+        2 => _mm256_and_si256(qhbits, _mm256_set1_epi8(48)),
+        _ => _mm256_srli_epi16::<2>(_mm256_and_si256(qhbits, _mm256_set1_epi8(-64))),
+    };
+    let w = _mm256_or_si256(lo, hi);
+    let sg = _mm256_set_epi16(
+        sc[1], sc[1], sc[1], sc[1], sc[1], sc[1], sc[1], sc[1], sc[0], sc[0], sc[0], sc[0], sc[0],
+        sc[0], sc[0], sc[0],
+    );
+    _mm256_add_epi32(sumi, _mm256_madd_epi16(sg, _mm256_maddubs_epi16(w, x)))
+}
+
+/// AVX2+FMA row dot for Q6_K super-blocks — same i32 lane partition and
+/// per-block bsums offset correction as `dot_q6k_row_scalar`.
+///
+/// SAFETY: requires AVX2+FMA (via [`available`]). Lengths were validated.
+#[target_feature(enable = "avx2", enable = "fma")]
+unsafe fn dot_q6k_row(encoded: &[u8], qs: &[i8], d8: &[f32], bsums: &[i32]) -> Result<f32, String> {
+    let mut acc = _mm256_setzero_ps();
+    for (b, block) in encoded.as_chunks::<210>().0.iter().enumerate() {
+        let d = d8[b] * finite_half_simd(&block[208..210])?;
+        let ql = &block[0..128];
+        let qh = &block[128..192];
+        let scales = &block[192..208];
+        // The -32 offset is returned through bsums (block_q8_K layout:
+        // i16 sums per 16-wide sub-block), exactly like the C kernel.
+        let mut bs16 = [0_i16; 16];
+        for (t, &v) in bs16.iter_mut().zip(&bsums[b * 16..b * 16 + 16]) {
+            *t = v as i16;
+        }
+        let q8sums = _mm256_loadu_si256(bs16.as_ptr() as *const __m256i);
+        let sc16 = _mm256_cvtepi8_epi16(_mm_loadu_si128(scales.as_ptr() as *const __m128i));
+        let q8sclsub = _mm256_slli_epi32::<5>(_mm256_madd_epi16(q8sums, sc16));
+        let mut sumi = _mm256_setzero_si256();
+        macro_rules! group {
+            ($g:literal, $j:literal, $k:literal) => {{
+                let x = _mm256_loadu_si256(qs.as_ptr().add(b * 256 + $g * 32) as *const __m256i);
+                let sc = [
+                    i16::from(scales[2 * $g] as i8),
+                    i16::from(scales[2 * $g + 1] as i8),
+                ];
+                sumi = q6k_group::<$j, $k>(ql, qh, x, sc, sumi);
+            }};
+        }
+        group!(0, 0, 0);
+        group!(1, 0, 1);
+        group!(2, 0, 2);
+        group!(3, 0, 3);
+        group!(4, 1, 0);
+        group!(5, 1, 1);
+        group!(6, 1, 2);
+        group!(7, 1, 3);
+        sumi = _mm256_sub_epi32(sumi, q8sclsub);
+        acc = fma_lanes(acc, d, sumi);
+    }
+    let mut acc_lanes = [0_f32; 8];
+    _mm256_storeu_ps(acc_lanes.as_mut_ptr(), acc);
+    Ok(super::hsum8(acc_lanes))
 }

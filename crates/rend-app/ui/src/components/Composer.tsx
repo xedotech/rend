@@ -77,7 +77,7 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
           value={saved.engine}
           disabled={busy}
           options={[
-            { value: "rend", text: "Rend engine", hint: model && !model.runs_in_rend ? "Needs a Qwen2 model" : "Built in · runs inside a memory limit" },
+            { value: "rend", text: "Rend engine", hint: model && !model.runs_in_rend ? "Needs a Qwen2/Qwen3 model" : "Built in · runs inside a memory limit" },
             { value: "external", text: "llama.cpp", hint: snap.engine.external ? (snap.platform === "windows" ? (saved.engine_limit_mib > 0 ? `Faster · limited to ${saved.engine_limit_mib} MiB` : "Faster · memory measured") : "Faster · memory not limited by Rend") : "Not set up yet" },
           ]}
           onSelect={(engine) => void act("update_settings", { patch: { engine } })}

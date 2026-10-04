@@ -828,8 +828,10 @@ fn block_format(ggml_type: u32) -> Result<(usize, usize), String> {
         6 => Ok((32, 22)),      // Q5_0
         7 => Ok((32, 24)),      // Q5_1
         8 => Ok((32, 34)),      // Q8_0
+        11 => Ok((256, 110)),   // Q3_K
         12 => Ok((256, 144)),   // Q4_K
         13 => Ok((256, 176)),   // Q5_K
+        14 => Ok((256, 210)),   // Q6_K
         _ => Err(format!(
             "GGML type {ggml_type} has no row-window compute kernel"
         )),
@@ -877,7 +879,7 @@ fn quantize_activation_union<'a>(
     budget: &'a BudgetTracker,
 ) -> Result<(ActData, Lease<'a>), String> {
     let all_q8 = weight_types.iter().all(|t| matches!(t, 2 | 6 | 7 | 8 | 20));
-    let all_q8k = weight_types.iter().all(|t| matches!(t, 12 | 13));
+    let all_q8k = weight_types.iter().all(|t| matches!(t, 11..=14));
     let weight_type = weight_types[0];
     match (all_q8, all_q8k) {
         (true, _) => {
@@ -1003,7 +1005,7 @@ fn dot_row_reference(encoded: &[u8], ggml_type: u32, act: &ActData) -> Result<f3
         (2 | 6 | 7 | 8 | 20, ActData::Q8 { qs, d8, sums }) => {
             dot_q8_row(encoded, ggml_type, qs, d8, sums)
         }
-        (12 | 13, ActData::Q8K { qs, d8, bsums }) => dot_q8k_row(encoded, ggml_type, qs, d8, bsums),
+        (11..=14, ActData::Q8K { qs, d8, bsums }) => dot_q8k_row(encoded, ggml_type, qs, d8, bsums),
         _ => Err("weight and activation kernel formats disagree".into()),
     }
 }
@@ -1115,8 +1117,11 @@ fn dot_q8_row_scalar(
     Ok(if ggml_type == 7 { total + summs } else { total })
 }
 
-// Q4_K/Q5_K super-block dots: per-subblock scale times int pair sums in int32,
-// plus the min term from paired Q8_K bsums.
+// K-quant super-block dots: per-subblock scale times int pair sums in
+// int32, plus the min/offset term from paired Q8_K bsums where the format
+// has one. Q3_K (11) has no offset term; Q4_K (12) carries dmin; Q5_K (13)
+// folds min into a single float; Q6_K (14) subtracts its -32 offset via
+// the bsums trick.
 fn dot_q8k_row(
     encoded: &[u8],
     ggml_type: u32,
@@ -1124,7 +1129,13 @@ fn dot_q8k_row(
     d8: &[f32],
     bsums: &[i32],
 ) -> Result<f32, String> {
-    let block_bytes = if ggml_type == 12 { 144 } else { 176 };
+    let block_bytes = match ggml_type {
+        11 => 110,
+        12 => 144,
+        13 => 176,
+        14 => 210,
+        _ => return Err(format!("GGML type {ggml_type} has no Q8_K row kernel")),
+    };
     if !encoded.len().is_multiple_of(block_bytes) || encoded.len() / block_bytes * 256 != qs.len() {
         return Err("encoded row and Q8_K activation dimensions disagree".into());
     }
@@ -1140,6 +1151,20 @@ fn dot_q8k_row(
 // Scalar form of the Q8_K-activation row dot (portable fallback and test
 // oracle for the AVX2 kernel).
 fn dot_q8k_row_scalar(
+    encoded: &[u8],
+    ggml_type: u32,
+    qs: &[i8],
+    d8: &[f32],
+    bsums: &[i32],
+) -> Result<f32, String> {
+    match ggml_type {
+        11 => dot_q3k_row_scalar(encoded, qs, d8),
+        14 => dot_q6k_row_scalar(encoded, qs, d8, bsums),
+        _ => dot_q45k_row_scalar(encoded, ggml_type, qs, d8, bsums),
+    }
+}
+
+fn dot_q45k_row_scalar(
     encoded: &[u8],
     ggml_type: u32,
     qs: &[i8],
@@ -1206,6 +1231,98 @@ fn dot_q8k_row_scalar(
     } else {
         hsum8(acc) + summs
     })
+}
+
+/// Unpacks Q3_K's 12 packed 6-bit scales into 16 signed i32 scales
+/// (ggml's kmask1/kmask2 swizzle, then -32).
+fn q3k_scales(packed: &[u8]) -> [i32; 16] {
+    let a0 = u32::from_le_bytes(packed[0..4].try_into().unwrap());
+    let a1 = u32::from_le_bytes(packed[4..8].try_into().unwrap());
+    let a2 = u32::from_le_bytes(packed[8..12].try_into().unwrap());
+    const KMASK1: u32 = 0x0303_0303;
+    const KMASK2: u32 = 0x0f0f_0f0f;
+    let out = [
+        (a0 & KMASK2) | ((a2 & KMASK1) << 4),
+        (a1 & KMASK2) | (((a2 >> 2) & KMASK1) << 4),
+        ((a0 >> 4) & KMASK2) | (((a2 >> 4) & KMASK1) << 4),
+        ((a1 >> 4) & KMASK2) | (((a2 >> 6) & KMASK1) << 4),
+    ];
+    let mut scales = [0_i32; 16];
+    for (slot, &word) in scales.as_chunks_mut::<4>().0.iter_mut().zip(&out) {
+        for (slot, byte) in slot.iter_mut().zip(word.to_le_bytes()) {
+            *slot = i32::from(byte) - 32;
+        }
+    }
+    scales
+}
+
+// Q3_K block: hmask[0..32], qs[32..96], scales[96..108], d[108..110].
+// Eight int32 accumulator lanes in the pinned AVX2 order: group g of 32
+// consecutive elements uses sub-scales 2g (elements 0..16) and 2g+1
+// (elements 16..32); lane l folds the 4 products at group offset 4*(l%4).
+// Weights are 3-bit: low 2 bits from qs, sign bit from hmask (unset = -4).
+fn dot_q3k_row_scalar(encoded: &[u8], qs: &[i8], d8: &[f32]) -> Result<f32, String> {
+    let mut acc = [0_f32; 8];
+    for (b, block) in encoded.as_chunks::<110>().0.iter().enumerate() {
+        let d = d8[b] * finite_half(&block[108..110])?;
+        let hmask = &block[0..32];
+        let quants = &block[32..96];
+        let scales = q3k_scales(&block[96..108]);
+        let mut sumi = [0_i32; 8];
+        for (g, sc) in scales.as_chunks::<2>().0.iter().enumerate() {
+            for (lane, item) in sumi.iter_mut().enumerate() {
+                let mut s = 0_i32;
+                for l in lane * 4..lane * 4 + 4 {
+                    let lo = (quants[(g / 4) * 32 + l] >> ((g % 4) * 2)) & 3;
+                    let w = i32::from(lo) - if hmask[l] & (1 << g) == 0 { 4 } else { 0 };
+                    s += w * i32::from(qs[b * 256 + g * 32 + l]);
+                }
+                *item += sc[lane / 4] * s;
+            }
+        }
+        for (t, &lane) in acc.iter_mut().zip(&sumi) {
+            *t = d.mul_add(lane as f32, *t);
+        }
+    }
+    Ok(hsum8(acc))
+}
+
+// Q6_K block: ql[0..128], qh[128..192], scales[192..208], d[208..210].
+// Same 8-lane int structure as Q3_K; the unsigned 6-bit weight gets its
+// -32 offset back through the bsums trick: lane l drops
+// 32*(sc[2l]*bs[2l] + sc[2l+1]*bs[2l+1]).
+fn dot_q6k_row_scalar(encoded: &[u8], qs: &[i8], d8: &[f32], bsums: &[i32]) -> Result<f32, String> {
+    let mut acc = [0_f32; 8];
+    for (b, block) in encoded.as_chunks::<210>().0.iter().enumerate() {
+        let d = d8[b] * finite_half(&block[208..210])?;
+        let ql = &block[0..128];
+        let qh = &block[128..192];
+        let scales = &block[192..208];
+        let mut sumi = [0_i32; 8];
+        for (g, sc) in scales.as_chunks::<2>().0.iter().enumerate() {
+            let (j, k) = (g / 4, g % 4);
+            for (lane, item) in sumi.iter_mut().enumerate() {
+                let mut s = 0_i32;
+                for l in lane * 4..lane * 4 + 4 {
+                    let byte = ql[j * 64 + (k % 2) * 32 + l];
+                    let lo = if k < 2 { byte & 15 } else { byte >> 4 };
+                    let hi = (qh[j * 32 + l] >> (2 * k)) & 3;
+                    let w = i32::from(lo | (hi << 4));
+                    s += w * i32::from(qs[b * 256 + g * 32 + l]);
+                }
+                *item += i32::from(sc[lane / 4] as i8) * s;
+            }
+        }
+        for (lane, item) in sumi.iter_mut().enumerate() {
+            *item -= 32
+                * (i32::from(scales[2 * lane] as i8) * bsums[b * 16 + 2 * lane]
+                    + i32::from(scales[2 * lane + 1] as i8) * bsums[b * 16 + 2 * lane + 1]);
+        }
+        for (t, &lane) in acc.iter_mut().zip(&sumi) {
+            *t = d.mul_add(lane as f32, *t);
+        }
+    }
+    Ok(hsum8(acc))
 }
 
 fn dot_row(encoded: &[u8], ggml_type: u32, input: &[f32]) -> Result<f32, String> {
@@ -1321,6 +1438,33 @@ fn dot_block(block: &[u8], ggml_type: u32, input: &[f32]) -> Result<f32, String>
                     sum += (scale * high_scale as f32 * high as f32 - minimum * high_min as f32)
                         * input[base + 32];
                 }
+            }
+        }
+        11 => {
+            let hmask = &block[0..32];
+            let quants = &block[32..96];
+            let scales = q3k_scales(&block[96..108]);
+            let scale = finite_half(&block[108..110])?;
+            for (element, &x) in input.iter().enumerate() {
+                let (g, l) = (element / 32, element % 32);
+                let lo = (quants[(g / 4) * 32 + l] >> ((g % 4) * 2)) & 3;
+                let w = i32::from(lo) - if hmask[l] & (1 << g) == 0 { 4 } else { 0 };
+                sum += scale * scales[2 * g + l / 16] as f32 * w as f32 * x;
+            }
+        }
+        14 => {
+            let ql = &block[0..128];
+            let qh = &block[128..192];
+            let scales = &block[192..208];
+            let scale = finite_half(&block[208..210])?;
+            for (element, &x) in input.iter().enumerate() {
+                let (g, l) = (element / 32, element % 32);
+                let (j, k) = (g / 4, g % 4);
+                let byte = ql[j * 64 + (k % 2) * 32 + l];
+                let lo = if k < 2 { byte & 15 } else { byte >> 4 };
+                let hi = (qh[j * 32 + l] >> (2 * k)) & 3;
+                let w = i32::from(lo | (hi << 4)) - 32;
+                sum += scale * i32::from(scales[g * 2 + l / 16] as i8) as f32 * w as f32 * x;
             }
         }
         _ => {
@@ -1585,10 +1729,18 @@ mod tests {
             for v in block.iter_mut() {
                 *v = next() as u8;
             }
-            // Finite f16 scale(s): d = 1.0, secondary (min) = 0.5.
-            block[0..2].copy_from_slice(&0x3c00_u16.to_le_bytes());
-            if block_bytes > 4 {
-                block[2..4].copy_from_slice(&0x3800_u16.to_le_bytes());
+            // Finite f16 scale(s): d = 1.0, secondary (min) = 0.5. The
+            // super-block scale sits at the front for Q4_K/Q5_K and at the
+            // end for Q3_K/Q6_K; every other byte may be arbitrary.
+            match ggml_type {
+                11 => block[108..110].copy_from_slice(&0x3c00_u16.to_le_bytes()),
+                14 => block[208..210].copy_from_slice(&0x3c00_u16.to_le_bytes()),
+                _ => {
+                    block[0..2].copy_from_slice(&0x3c00_u16.to_le_bytes());
+                    if block_bytes > 4 {
+                        block[2..4].copy_from_slice(&0x3800_u16.to_le_bytes());
+                    }
+                }
             }
         }
         let input: Vec<f32> = (0..blocks * elements)
@@ -1631,7 +1783,7 @@ mod tests {
             return;
         }
         let budget = test_budget();
-        for ggml_type in [12_u32, 13] {
+        for ggml_type in [11_u32, 12, 13, 14] {
             for (blocks, seed) in [(1, 0x99_u64), (5, 0xf00d_d00d)] {
                 let (row, _input, act) = synthetic_row(ggml_type, blocks, seed, &budget);
                 let ActData::Q8K { qs, d8, bsums } = &act else {

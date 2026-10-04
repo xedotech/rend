@@ -124,3 +124,53 @@ range, not any single number, as the result.
 - Not committed; no forbidden files (diagnose, chat_run, commands, UI,
   genperf intent, winjob intent) were edited by this change — the
   `genperf.rs`/`winjob.rs` diffs in the tree predate this workstream.
+
+## Follow-up: Qwen3 architecture + Q3_K_S/Q6_K kernels
+
+Same machine, same command shape, second model:
+
+`%LOCALAPPDATA%\Rend\models\qwen3-1.7b-q3_k_m.gguf`
+(939,539,008 bytes, 310 tensors, `general.architecture = qwen3`,
+embd 2048, ffn 6144, 28 layers, 16 query heads, 8 KV heads,
+head_dim 128, per-head QK RMS-norm tensors `attn_q_norm`/`attn_k_norm`,
+`--single-turn` think-mode output).
+
+What this added on top of the Qwen2 work:
+
+- `qwen_window.rs`: config/execution is now keyed off the model's own
+  `general.architecture` string — `qwen2.*` vs `qwen3.*` metadata keys,
+  `key_length` (head_dim) decoupled from `embd/heads`, optional
+  Q/K/V/O projection biases, optional per-head QK RMS-norm applied
+  before RoPE, and tied-embedding fallback when `output.weight` is
+  absent. Qwen2 models resolve exactly as before (regression:
+  `Say hi` still yields `[9707, 0, 2585, 646, 358, 1492, 498, 3351,
+  30, 151645]`).
+- `quant_window.rs` + `simd.rs`: scalar and AVX2 kernels for GGML
+  types 11 (Q3_K_S) and 14 (Q6_K) — the K-quants this model's
+  `token_embd`/`attn` tensors use. Q3_K/Q6_K share the Q8_K activation
+  path; AVX2 output is `f32::to_bits`-identical to scalar in tests.
+- `chat_run.rs`, `library.rs`, Composer hint: the Rend engine now
+  advertises Qwen2 **and** Qwen3 (`runs_in_rend` covers both).
+
+Measured (`Say hi`, greedy; the two saved runs used `--max-tokens 16`,
+budget/fallback variants stopped earlier as noted; raw logs
+`qwen3-16-default.txt`, `qwen3-16-llamacpp.txt`):
+
+| run | result |
+|-----|--------|
+| Rend, default budget (64 MiB) | 16 tok / 8.2s — prompt 3.22 tok/s, decode 2.96 tok/s, owner peak 3,485,728 B |
+| Rend, `--budget-mib 512` (10 tok) | identical token IDs, owner peak 2,797,600 B |
+| Rend, `--budget-mib 4` (10 tok, tight) | identical token IDs — KV 2.18 MB + activations ~0.62 MB fit |
+| Rend, `REND_NO_MMAP=1` (8 tok) | identical token prefix; weight scratch 262,144 B re-admitted as owned |
+| Rend, Job Object cap 3072 MiB (10 tok) | identical token IDs; kernel peak committed 13,135,872 B |
+| llama.cpp b11160, same model/prompt/`--temp 0` | **identical greedy text**: `<think>\nOkay, the user said "Say hi." I need to respond in` — 12.12 tok/s prompt, 6.11 tok/s decode |
+
+Rend token IDs: `[151667, 198, 32313, 11, 279, 1196, 1053, 330,
+45764, 15588, 1189, 358, 1184, 311, 5889, 304]`. llama.cpp does not
+print IDs in this harness, but the decoded greedy text matches
+token-for-token, including the leading `<think>` block.
+
+Honest comparison: on this 1.7B model Rend decodes at ~3.0 tok/s vs
+llama.cpp's ~6.1 tok/s — roughly half. Owner peak (3.5 MB) is honest:
+KV alone is 2.87 MB at 16 tokens on a 2048-embd/28-layer model;
+mapped weights remain page-cache backed, exactly as with Qwen2.

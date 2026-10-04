@@ -17,37 +17,56 @@ pub struct QwenConfig {
     pub rms_epsilon: f32,
     pub rope_freq_base: f32,
     pub eos_token_id: Option<usize>,
+    /// Per-head RMSNorm on Q and K projections (Qwen3;
+    /// `blk.N.attn_{q,k}_norm.weight`).
+    pub qk_norm: bool,
+    /// `blk.N.attn_{q,k,v}.bias` exists (Qwen2 yes, Qwen3 no).
+    pub has_attn_bias: bool,
+    /// Logits projection: `output.weight`, or `token_embd.weight` when
+    /// output is tied to the embedding table.
+    pub output_tensor: &'static str,
 }
 
 impl QwenConfig {
+    /// Reads either the `qwen2` or the `qwen3` metadata family; the arch
+    /// string is the key prefix, and the differences are detected from
+    /// the tensor directory, not assumed.
     pub fn from_index(index: &Index) -> Result<Self, String> {
-        if index.architecture != "qwen2" {
-            return Err("first-layer experiment requires qwen2 architecture".into());
+        if index.architecture != "qwen2" && index.architecture != "qwen3" {
+            return Err(format!(
+                "Rend decodes Qwen2/Qwen3 architectures, not {}",
+                index.architecture
+            ));
         }
+        let arch = &index.architecture;
         let get = |name: &str| -> Result<usize, String> {
-            match index.metadata_scalars.get(name) {
+            let key = format!("{arch}.{name}");
+            match index.metadata_scalars.get(&key) {
                 Some(MetadataScalar::Unsigned(value)) => {
-                    usize::try_from(*value).map_err(|_| format!("{name} too large"))
+                    usize::try_from(*value).map_err(|_| format!("{key} too large"))
                 }
-                _ => Err(format!("missing or invalid {name}")),
+                _ => Err(format!("missing or invalid {key}")),
             }
         };
-        let embedding = get("qwen2.embedding_length")?;
-        let feed_forward = get("qwen2.feed_forward_length")?;
-        let heads = get("qwen2.attention.head_count")?;
-        let kv_heads = get("qwen2.attention.head_count_kv")?;
-        let layers = get("qwen2.block_count")?;
-        let context = get("qwen2.context_length")?;
+        let embedding = get("embedding_length")?;
+        let feed_forward = get("feed_forward_length")?;
+        let heads = get("attention.head_count")?;
+        let kv_heads = get("attention.head_count_kv")?;
+        let layers = get("block_count")?;
+        let context = get("context_length")?;
         let rms_epsilon = match index
             .metadata_scalars
-            .get("qwen2.attention.layer_norm_rms_epsilon")
+            .get(&format!("{arch}.attention.layer_norm_rms_epsilon"))
         {
             Some(MetadataScalar::Float(value)) if value.is_finite() && *value > 0.0 => {
                 *value as f32
             }
             _ => return Err("missing or invalid Qwen RMS epsilon".into()),
         };
-        let rope_freq_base = match index.metadata_scalars.get("qwen2.rope.freq_base") {
+        let rope_freq_base = match index
+            .metadata_scalars
+            .get(&format!("{arch}.rope.freq_base"))
+        {
             Some(MetadataScalar::Float(value)) if value.is_finite() && *value > 0.0 => {
                 *value as f32
             }
@@ -61,6 +80,30 @@ impl QwenConfig {
             None => None,
             _ => return Err("invalid Qwen EOS token ID".into()),
         };
+        // Qwen3 declares head width explicitly (it can differ from
+        // embedding/heads, e.g. Qwen3-4B); Qwen2 implies it.
+        let head_dim = match index
+            .metadata_scalars
+            .get(&format!("{arch}.attention.key_length"))
+        {
+            Some(MetadataScalar::Unsigned(value)) => {
+                usize::try_from(*value).map_err(|_| "head key length too large")?
+            }
+            _ => {
+                if !embedding.is_multiple_of(heads) {
+                    return Err("Qwen head width is not divisible".into());
+                }
+                embedding / heads
+            }
+        };
+        let qk_norm = index.tensors.contains_key("blk.0.attn_q_norm.weight")
+            && index.tensors.contains_key("blk.0.attn_k_norm.weight");
+        let has_attn_bias = index.tensors.contains_key("blk.0.attn_q.bias");
+        let output_tensor = if index.tensors.contains_key("output.weight") {
+            "output.weight"
+        } else {
+            "token_embd.weight"
+        };
         if embedding == 0
             || embedding > 16_384
             || feed_forward == 0
@@ -68,7 +111,8 @@ impl QwenConfig {
             || heads == 0
             || kv_heads == 0
             || !heads.is_multiple_of(kv_heads)
-            || !embedding.is_multiple_of(heads)
+            || head_dim == 0
+            || !(head_dim).is_multiple_of(2)
             || layers == 0
             || layers > 256
             || context == 0
@@ -76,7 +120,6 @@ impl QwenConfig {
             || rms_epsilon <= 0.0
             || !rope_freq_base.is_finite()
             || rope_freq_base <= 0.0
-            || !((embedding / heads).is_multiple_of(2))
         {
             return Err("unsupported Qwen first-layer dimensions".into());
         }
@@ -85,17 +128,27 @@ impl QwenConfig {
             feed_forward,
             heads,
             kv_heads,
-            head_dim: embedding / heads,
+            head_dim,
             layers,
             context,
             rms_epsilon,
             rope_freq_base,
             eos_token_id,
+            qk_norm,
+            has_attn_bias,
+            output_tensor,
         })
     }
 
     pub fn kv_width(&self) -> usize {
         self.kv_heads * self.head_dim
+    }
+
+    /// Q projection and attention-output width: heads * head_dim, which
+    /// differs from the hidden width on models where the declared head
+    /// width is not embedding/heads.
+    pub fn q_width(&self) -> usize {
+        self.heads * self.head_dim
     }
 }
 
@@ -263,7 +316,12 @@ impl<'a> QwenSession<'a> {
             cancel,
         )?;
         drop(hidden);
-        let logits = model.matvec("output.weight", &normalized.values, self.budget, cancel)?;
+        let logits = model.matvec(
+            self.config.output_tensor,
+            &normalized.values,
+            self.budget,
+            cancel,
+        )?;
         if logits.values.iter().any(|value| !value.is_finite()) {
             return Err("non-finite output logits".into());
         }
@@ -547,30 +605,52 @@ fn forward_layer<'a>(
     let mut q = qkv.next().ok_or("missing Q projection")?;
     let mut k = qkv.next().ok_or("missing K projection")?;
     let mut v = qkv.next().ok_or("missing V projection")?;
-    apply_bias(
-        model,
-        &format!("{prefix}.attn_q.bias"),
-        &mut q.values,
-        config.embedding,
-        budget,
-        cancel,
-    )?;
-    apply_bias(
-        model,
-        &format!("{prefix}.attn_k.bias"),
-        &mut k.values,
-        config.kv_width(),
-        budget,
-        cancel,
-    )?;
-    apply_bias(
-        model,
-        &format!("{prefix}.attn_v.bias"),
-        &mut v.values,
-        config.kv_width(),
-        budget,
-        cancel,
-    )?;
+    if config.has_attn_bias {
+        apply_bias(
+            model,
+            &format!("{prefix}.attn_q.bias"),
+            &mut q.values,
+            config.q_width(),
+            budget,
+            cancel,
+        )?;
+        apply_bias(
+            model,
+            &format!("{prefix}.attn_k.bias"),
+            &mut k.values,
+            config.kv_width(),
+            budget,
+            cancel,
+        )?;
+        apply_bias(
+            model,
+            &format!("{prefix}.attn_v.bias"),
+            &mut v.values,
+            config.kv_width(),
+            budget,
+            cancel,
+        )?;
+    }
+    // Qwen3's per-head RMSNorm: applied to each head_dim slice before
+    // RoPE, same mean-square formula as the full-width norms.
+    if config.qk_norm {
+        apply_head_norm(
+            model,
+            &format!("{prefix}.attn_q_norm.weight"),
+            &mut q.values,
+            config,
+            budget,
+            cancel,
+        )?;
+        apply_head_norm(
+            model,
+            &format!("{prefix}.attn_k_norm.weight"),
+            &mut k.values,
+            config,
+            budget,
+            cancel,
+        )?;
+    }
     let q_l2 = q
         .values
         .iter()
@@ -774,7 +854,7 @@ fn attention<'a>(
     budget: &'a BudgetTracker,
     cancel: &AtomicBool,
 ) -> Result<LeasedVector<'a>, String> {
-    if query.len() != config.embedding
+    if query.len() != config.q_width()
         || key.len() != config.kv_width()
         || value.len() != config.kv_width()
     {
@@ -786,7 +866,7 @@ fn attention<'a>(
     {
         return Err("cached KV width mismatch".into());
     }
-    let mut output = LeasedVector::zeros(budget, Material::Activations, config.embedding)?;
+    let mut output = LeasedVector::zeros(budget, Material::Activations, config.q_width())?;
     let repeat = config.heads / config.kv_heads;
     let scale = (config.head_dim as f32).sqrt().recip();
     for head in 0..config.heads {
@@ -869,6 +949,38 @@ fn normalized<'a>(
         *value = source * inverse * weight;
     }
     Ok(output)
+}
+
+/// Qwen3 per-head RMSNorm: each `head_dim` slice of `values` is
+/// normalized by its own mean square and scaled by the shared
+/// `[head_dim]` weight, matching `ggml_rms_norm` on the reshaped Q/K.
+fn apply_head_norm(
+    model: &mut WindowModel,
+    name: &str,
+    values: &mut [f32],
+    config: &QwenConfig,
+    budget: &BudgetTracker,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if !values.len().is_multiple_of(config.head_dim) {
+        return Err(format!("{name}: Q/K width is not a whole number of heads"));
+    }
+    let weights = model.read_f32_vector(name, budget, cancel)?;
+    if weights.values.len() != config.head_dim {
+        return Err(format!("{name}: head-norm weight width mismatch"));
+    }
+    for head in values.chunks_exact_mut(config.head_dim) {
+        let mean_square =
+            head.iter().map(|value| value * value).sum::<f32>() / config.head_dim as f32;
+        let inverse = (mean_square + config.rms_epsilon).sqrt().recip();
+        if !inverse.is_finite() {
+            return Err("non-finite head RMS normalization".into());
+        }
+        for (value, weight) in head.iter_mut().zip(&weights.values) {
+            *value = *value * inverse * weight;
+        }
+    }
+    Ok(())
 }
 
 fn apply_bias(
@@ -995,6 +1107,9 @@ mod tests {
             rms_epsilon: 1e-6,
             rope_freq_base: 1_000_000.0,
             eos_token_id: None,
+            qk_norm: false,
+            has_attn_bias: true,
+            output_tensor: "output.weight",
         };
         let tracker = BudgetTracker::new(crate::budget::MemoryPlane::Dram, 1024).unwrap();
         let past = [LayerKv {
@@ -1051,6 +1166,9 @@ mod tests {
             rms_epsilon: 1e-6,
             rope_freq_base: 1_000_000.0,
             eos_token_id: None,
+            qk_norm: false,
+            has_attn_bias: true,
+            output_tensor: "output.weight",
         };
         let tracker = BudgetTracker::new(crate::budget::MemoryPlane::Dram, 1024).unwrap();
         let past = [LayerKv {

@@ -16,9 +16,9 @@ pub enum ModelKind {
 }
 
 impl ModelKind {
-    /// Rend's own engine decodes Qwen2-architecture models only.
+    /// Rend's own engine decodes Qwen2- and Qwen3-architecture models only.
     pub fn runs_in_rend(&self) -> bool {
-        matches!(self, ModelKind::Model { architecture, .. } if architecture == "qwen2")
+        matches!(self, ModelKind::Model { architecture, .. } if architecture == "qwen2" || architecture == "qwen3")
     }
 
     pub fn is_model(&self) -> bool {
@@ -145,24 +145,32 @@ pub fn scan(dir: &Path) -> Vec<ModelEntry> {
 
 /// The external llama.cpp engine: a file chosen in Settings, then
 /// `REND_LLAMA_CLI`, then (on Windows) the verified download or `sidecar/`.
+/// The CLI errors on a missing `REND_LLAMA_CLI` file; here the env path is
+/// skipped and the snapshot marks it stale so the UI can say so.
 pub fn external_engine(chosen: &str) -> Option<PathBuf> {
+    external_engine_source(chosen).map(|(path, _)| path)
+}
+
+/// Same lookup as `external_engine`, plus which source the path came
+/// from: "chosen", "env", or "bundled".
+pub fn external_engine_source(chosen: &str) -> Option<(PathBuf, &'static str)> {
     if !chosen.is_empty() && Path::new(chosen).is_file() {
-        return Some(PathBuf::from(chosen));
+        return Some((PathBuf::from(chosen), "chosen"));
     }
     if let Some(path) = std::env::var_os("REND_LLAMA_CLI").map(PathBuf::from) {
         if path.is_file() {
-            return Some(path);
+            return Some((path, "env"));
         }
     }
     #[cfg(windows)]
     {
         if crate::engine_download::is_installed() {
-            return Some(crate::engine_download::installed_exe());
+            return Some((crate::engine_download::installed_exe(), "bundled"));
         }
         let dir = std::env::current_exe().ok()?.parent()?.join("sidecar");
         for name in ["llama-completion.exe", "llama-cli.exe"] {
             if dir.join(name).is_file() {
-                return Some(dir.join(name));
+                return Some((dir.join(name), "bundled"));
             }
         }
     }
@@ -188,9 +196,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_qwen2_runs_in_the_rend_engine() {
+    fn qwen2_and_qwen3_run_in_the_rend_engine() {
         let qwen = ModelKind::Model {
             architecture: "qwen2".into(),
+            quant: Some("Q3_K_M".into()),
+        };
+        let qwen3 = ModelKind::Model {
+            architecture: "qwen3".into(),
             quant: Some("Q3_K_M".into()),
         };
         let llama = ModelKind::Model {
@@ -198,6 +210,7 @@ mod tests {
             quant: None,
         };
         assert!(qwen.runs_in_rend());
+        assert!(qwen3.runs_in_rend());
         assert!(!llama.runs_in_rend());
         assert!(llama.is_model());
         assert_eq!(qwen.describe(), "Qwen2 · Q3_K_M");

@@ -109,9 +109,9 @@ fn rend_decode(
 ) -> Result<usize, String> {
     let mut model = quant_window::WindowModel::open(model_path)?;
     let architecture = model.index().architecture.clone();
-    if architecture != "qwen2" {
+    if architecture != "qwen2" && architecture != "qwen3" {
         return Err(format!(
-            "it runs Qwen2 models only, and this model is {architecture}. Switch to the external engine for it"
+            "it runs Qwen2/Qwen3 models only, and this model is {architecture}. Switch to the external engine for it"
         ));
     }
     model.set_reference_activation_rounding(true);
