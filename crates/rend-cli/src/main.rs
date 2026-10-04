@@ -403,11 +403,11 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
         .ok_or("use -- PROGRAM [ARGS...] or --cmd PROGRAM (no shell interpolation)")?;
     let pre = split.map(|n| &args[..n]).unwrap_or(args);
     if let Some(path) = opt(pre, "--prefetch") {
-        genperf::advise(Path::new(path)).map_err(|e| e.to_string())?;
+        genperf::prefetch(Path::new(path)).map_err(|e| e.to_string())?;
     }
     if let Some(dir) = opt(pre, "--prefetch-dir") {
-        let n = genperf::advise_dir(Path::new(dir), 512).map_err(|e| e.to_string())?;
-        eprintln!("advised {n} files");
+        let n = genperf::prefetch_dir(Path::new(dir), 4096).map_err(|e| e.to_string())?;
+        eprintln!("prefetched {n} files with fadvise, readahead, and a completion read");
     }
     let rest: &[String] = split.map(|n| &args[n + 2..]).unwrap_or(&[]);
     if let Some(cap) = opt(pre, "--cap-mib") {

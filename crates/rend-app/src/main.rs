@@ -102,6 +102,7 @@ struct RendApp {
     expert_dir: String,
     workload: String,
     prefetch_file: String,
+    prefetch_dir: String,
     prefetch: bool,
     watch_dir: String,
     boost_enabled: bool,
@@ -142,6 +143,7 @@ impl Default for RendApp {
             expert_dir: String::new(),
             workload: String::new(),
             prefetch_file: String::new(),
+            prefetch_dir: String::new(),
             prefetch: true,
             watch_dir: String::new(),
             boost_enabled: false,
@@ -746,36 +748,50 @@ impl RendApp {
     }
     fn genperf(&mut self, ui: &mut egui::Ui) {
         ui.heading("GenPerf");
-        ui.label("Optional · Start a file-heavy app through Rend. It can ask the operating system to prepare a file for reading; results depend on your PC and task.");
+        ui.label("Launch a CAD, photo, video, or 3D program through Rend. Rend reads the project into the file cache first. The timed result is that read, not viewport frame rate.");
         ui.horizontal(|ui| {
             ui.label("Program path");
             ui.text_edit_singleline(&mut self.workload);
         });
         ui.horizontal(|ui| {
-            ui.label("Input file");
+            ui.label("Project folder");
+            ui.text_edit_singleline(&mut self.prefetch_dir);
+        });
+        ui.horizontal(|ui| {
+            ui.label("Or one input file");
             ui.text_edit_singleline(&mut self.prefetch_file);
         });
         ui.checkbox(
             &mut self.prefetch,
-            "Prefetch input (CAD / Photo / Video / 3D default ON)",
+            "Prefetch before launch (on for CAD / Photo / Video / 3D)",
         );
         if ui.button("Launch").clicked() {
-            let prefetched =
-                !self.prefetch || genperf::advise(Path::new(&self.prefetch_file)).is_ok();
-            if !prefetched {
-                self.notice = "Prefetch failed or unsupported; workload was not launched.".into();
+            let prepared = if !self.prefetch {
+                Ok(0)
+            } else if !self.prefetch_dir.is_empty() {
+                genperf::prefetch_dir(Path::new(&self.prefetch_dir), 4096)
+                    .map_err(|e| e.to_string())
+            } else if !self.prefetch_file.is_empty() {
+                genperf::prefetch(Path::new(&self.prefetch_file))
+                    .map(|()| 1)
+                    .map_err(|e| e.to_string())
             } else {
-                match Command::new(&self.workload).spawn() {
+                Err("Choose a project folder or an input file to prefetch.".into())
+            };
+            match prepared {
+                Err(error) => self.notice = format!("Prefetch failed; not launched. {error}"),
+                Ok(count) => match Command::new(&self.workload).spawn() {
                     Ok(_) => {
-                        self.notice =
-                            "Workload launched; measure against an independent baseline.".into()
+                        self.notice = format!(
+                            "Launched after prefetching {count} files. Compare with prefetch off. This does not measure viewport FPS. CPU ffmpeg encode remains NO GAIN (0.993×) on the build VM."
+                        );
                     }
                     Err(e) => self.notice = e.to_string(),
-                }
+                },
             }
         }
         ui.separator();
-        ui.label("CPU ffmpeg encode: 0.993× NO GAIN on the build VM (60 random 512×512 frames, libx264 medium). Measure your own workload before claiming a benefit.");
+        ui.label("CPU ffmpeg encode: 1.017× NO GAIN on this build VM (60 random 512×512 frames, libx264 medium; trials overlap). A file-cache gain is not a viewport or render gain.");
     }
     fn settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");

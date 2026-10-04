@@ -11,15 +11,43 @@ import time
 
 target = pathlib.Path(sys.argv[1]).resolve()
 kind = sys.argv[2]
-if not target.is_file() or target.stat().st_size < 1024 * 1024:
-    raise SystemExit("Use an existing regular file of at least 1 MiB")
-reader = "import sys; f=open(sys.argv[1], 'rb'); [None for _ in iter(lambda: f.read(1024*1024), b'')]"
+
+def project_files(path: pathlib.Path):
+    if path.is_symlink():
+        raise SystemExit("refusing a symlink")
+    if path.is_file():
+        return [path]
+    found = []
+    for item in path.rglob("*"):
+        if item.is_symlink() or not item.is_file():
+            continue
+        found.append(item)
+    return sorted(found)
+
+files = project_files(target)
+total = sum(item.stat().st_size for item in files)
+if not files or total < 1024 * 1024:
+    raise SystemExit("Use a regular file or directory totaling at least 1 MiB")
+reader = (
+    "import pathlib,sys\n"
+    "root=pathlib.Path(sys.argv[1])\n"
+    "files=[root] if root.is_file() else sorted(p for p in root.rglob('*') if p.is_file() and not p.is_symlink())\n"
+    "buf=bytearray(1024*1024)\n"
+    "for path in files:\n"
+    "    with path.open('rb') as handle:\n"
+    "        while handle.readinto(buf):\n"
+    "            pass\n"
+)
 def cold_hint():
     if not hasattr(os, "posix_fadvise"):
         raise SystemExit("POSIX fadvise is required for this Linux A/B")
-    with target.open("rb") as f:
-        os.fsync(f.fileno())
-        os.posix_fadvise(f.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    for item in files:
+        fd = os.open(item, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        finally:
+            os.close(fd)
 
 def read_once():
     start = time.perf_counter()
@@ -42,14 +70,17 @@ cli = [os.environ["REND_BIN"]] if os.environ.get("REND_BIN") else [
 if kind == "boost":
     subprocess.run(cli + ["silent-boost", "stop"], check=True, stdout=subprocess.DEVNULL)
     print("Boost ON uses the opt-in daemon; file reads run in a separate process.")
-off, on = [], []
+off, on, prefetch_times = [], [], []
 for i in range(4 if kind == "encode" else 6):
     order = [False, True] if i % 2 == 0 else [True, False]
     for enabled in order:
         cold_hint()
         if enabled:
             if kind in {"genperf", "encode"}:
-                subprocess.run(cli + ["perf-launch", "--prefetch", str(target), "--", "true"], check=True, stdout=subprocess.DEVNULL)
+                flag = "--prefetch-dir" if target.is_dir() else "--prefetch"
+                started = time.perf_counter()
+                subprocess.run(cli + ["perf-launch", flag, str(target), "--", "true"], check=True, stdout=subprocess.DEVNULL)
+                prefetch_times.append(time.perf_counter() - started)
             else:
                 subprocess.run(cli + ["silent-boost", "start", "--watch-file", str(target)], check=True, stdout=subprocess.DEVNULL)
                 time.sleep(17)
@@ -66,4 +97,9 @@ ratio = statistics.median(off) / statistics.median(on)
 print(f"{kind}: OFF median={statistics.median(off):.4f}s; ON median={statistics.median(on):.4f}s; ratio={ratio:.3f}x")
 print("OFF trials (s):", ", ".join(f"{t:.4f}" for t in off))
 print("ON trials (s):", ", ".join(f"{t:.4f}" for t in on))
+if prefetch_times:
+    print(f"prefetch median={statistics.median(prefetch_times):.4f}s (not included in the ON read)")
+    end_off = statistics.median(off)
+    end_on = statistics.median(on) + statistics.median(prefetch_times)
+    print(f"end-to-end median cold-read={end_off:.4f}s; prefetch+read={end_on:.4f}s; ratio={end_off/end_on:.3f}x")
 print("Independent child workload, alternating order, DONTNEED hint. Cache eviction is advisory; repeat on the target machine.")
