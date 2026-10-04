@@ -5,7 +5,18 @@ import { useUI } from "../store";
 import type { Library } from "../types";
 import { cx, Menu } from "./ui";
 
-const LIMITS = [8, 16, 32, 64, 128];
+const LIMITS = [8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
+/** What the cap buys: it bounds Rend-owned bytes (KV + working space),
+ *  so bigger means longer chats on bigger models — the weights still
+ *  stream from disk either way. */
+const limitHint = (mib: number) =>
+  mib <= 16
+    ? "Tight on purpose — watch it fit"
+    : mib <= 128
+      ? "Enough for the 0.5B and short chats"
+      : mib <= 512
+        ? "Room for bigger models"
+        : "Long chats on the biggest models";
 
 export function Composer({ placeholder, autoFocus }: { placeholder: string; autoFocus?: boolean }) {
   const { snap, draft, setDraft, act, setView } = useUI();
@@ -88,7 +99,7 @@ export function Composer({ placeholder, autoFocus }: { placeholder: string; auto
             label={`${saved.chat_limit_mib} MiB`}
             value={saved.chat_limit_mib}
             disabled={busy}
-            options={LIMITS.map((mib) => ({ value: mib, text: `${mib} MiB`, hint: mib === 16 ? "Enough for the 0.5B model" : undefined }))}
+            options={LIMITS.map((mib) => ({ value: mib, text: `${mib} MiB`, hint: limitHint(mib) }))}
             onSelect={(mib) => void act("update_settings", { patch: { chat_limit_mib: mib } })}
           />
         )}

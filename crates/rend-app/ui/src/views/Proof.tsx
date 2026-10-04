@@ -182,7 +182,7 @@ export function ProofView() {
       <div className="flex min-h-0 flex-1 flex-col gap-5 px-8 pb-6">
         <PageHeader title="Proof">
           <span className="text-[12.5px] text-text-3">Memory limit</span>
-          <Seg mono label="Memory limit" value={snap.saved.proof_limit_mib} options={[[8, "8"], [16, "16"], [32, "32"], [64, "64"]]} disabled={running} onChange={(v) => void act("update_settings", { patch: { proof_limit_mib: v } })} />
+          <Seg mono label="Memory limit" value={snap.saved.proof_limit_mib} options={[[8, "8"], [16, "16"], [32, "32"], [64, "64"], [128, "128"], [256, "256"], [512, "512"]]} disabled={running} onChange={(v) => void act("update_settings", { patch: { proof_limit_mib: v } })} />
           {running ? (
             <>
               <span className="shimmer text-[12.5px]">{proofStage ?? "Starting…"}</span>

@@ -160,7 +160,7 @@ impl Default for Saved {
             less_memory: true,
             chat_ctx: 0,
             engine_limit_mib: 0,
-            chat_limit_mib: 16,
+            chat_limit_mib: 128,
             proof_limit_mib: 16,
             panel_open: true,
             sessions: Vec::new(),
