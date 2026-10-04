@@ -966,6 +966,43 @@ fn spec_accept(
     Ok((n, emitted))
 }
 
+/// Decode phase timing for profiling (`REND_PROFILE=1`); zero cost when off.
+pub mod phases {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::OnceLock;
+    pub const NAMES: [&str; 8] = [
+        "norms",
+        "qkv matvec",
+        "qkv post (bias/norm/rope/kv)",
+        "attention",
+        "attn_out matvec",
+        "gate_up matvec",
+        "swiglu",
+        "down matvec",
+    ];
+    static NANOS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    pub fn enabled() -> bool {
+        ON.get_or_init(|| AtomicBool::new(std::env::var_os("REND_PROFILE").is_some()))
+            .load(Ordering::Relaxed)
+    }
+    pub fn add(phase: usize, since: Option<std::time::Instant>) {
+        if let Some(t) = since {
+            NANOS[phase].fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        }
+    }
+    pub fn start() -> Option<std::time::Instant> {
+        enabled().then(std::time::Instant::now)
+    }
+    pub fn take() -> Vec<(&'static str, u64)> {
+        NAMES
+            .iter()
+            .zip(&NANOS)
+            .map(|(n, v)| (*n, v.swap(0, Ordering::Relaxed)))
+            .collect()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn forward_layer<'a>(
     model: &mut WindowModel,
@@ -978,6 +1015,7 @@ fn forward_layer<'a>(
     on_subop: &mut impl FnMut(usize, &str, &[f32]),
 ) -> Result<FirstLayerResult<'a>, String> {
     let prefix = format!("blk.{layer}");
+    let t = phases::start();
     let attention_input = normalized(
         model,
         &format!("{prefix}.attn_norm.weight"),
@@ -987,6 +1025,8 @@ fn forward_layer<'a>(
         cancel,
     )?;
     on_subop(layer, "attn_norm", &attention_input.values);
+    phases::add(0, t);
+    let t = phases::start();
     // Q/K/V share the same input activation: one grouped matvec quantizes
     // it once and keeps the small K/V rows in parallel with Q's.
     let mut qkv = model
@@ -1004,6 +1044,8 @@ fn forward_layer<'a>(
     let mut q = qkv.next().ok_or("missing Q projection")?;
     let mut k = qkv.next().ok_or("missing K projection")?;
     let mut v = qkv.next().ok_or("missing V projection")?;
+    phases::add(1, t);
+    let t = phases::start();
     if config.has_attn_bias {
         apply_bias(
             model,
@@ -1086,6 +1128,8 @@ fn forward_layer<'a>(
     let value: Vec<u16> = v.values.iter().map(|&v| f32_to_f16_bits(v)).collect();
     drop(k);
     drop(v);
+    phases::add(2, t);
+    let t = phases::start();
     let attention_values = attention(
         &q.values,
         attention_context.past,
@@ -1096,12 +1140,15 @@ fn forward_layer<'a>(
         cancel,
     )?;
     drop(q);
+    phases::add(3, t);
+    let t = phases::start();
     let attention_output = model.matvec(
         &format!("{prefix}.attn_output.weight"),
         &attention_values.values,
         budget,
         cancel,
     )?;
+    phases::add(4, t);
     on_subop(layer, "kqv_out", &attention_values.values);
     on_subop(layer, "attn_out", &attention_output.values);
     add_in_place(&mut hidden.values, &attention_output.values)?;
@@ -1109,6 +1156,7 @@ fn forward_layer<'a>(
     drop(attention_values);
     on_subop(layer, "ffn_inp", &hidden.values);
 
+    let t = phases::start();
     let ffn_input = normalized(
         model,
         &format!("{prefix}.ffn_norm.weight"),
@@ -1118,6 +1166,8 @@ fn forward_layer<'a>(
         cancel,
     )?;
     on_subop(layer, "ffn_norm", &ffn_input.values);
+    phases::add(0, t);
+    let t = phases::start();
     // gate/up share the same FFN input activation for the same reason.
     let mut gate_up = model
         .matvec_multi(
@@ -1132,6 +1182,8 @@ fn forward_layer<'a>(
         .into_iter();
     let mut gate = gate_up.next().ok_or("missing FFN gate projection")?;
     let up = gate_up.next().ok_or("missing FFN up projection")?;
+    phases::add(5, t);
+    let t = phases::start();
     on_subop(layer, "ffn_gate", &gate.values);
     on_subop(layer, "ffn_up", &up.values);
     if gate.values.len() != config.feed_forward || up.values.len() != config.feed_forward {
@@ -1146,12 +1198,15 @@ fn forward_layer<'a>(
     on_subop(layer, "ffn_swiglu", &gate.values);
     drop(up);
     drop(ffn_input);
+    phases::add(6, t);
+    let t = phases::start();
     let down = model.matvec(
         &format!("{prefix}.ffn_down.weight"),
         &gate.values,
         budget,
         cancel,
     )?;
+    phases::add(7, t);
     on_subop(layer, "ffn_out", &down.values);
     add_in_place(&mut hidden.values, &down.values)?;
     Ok(FirstLayerResult {

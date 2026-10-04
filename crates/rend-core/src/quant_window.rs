@@ -315,18 +315,20 @@ impl RowJob {
         (t, flat - self.row_starts[t])
     }
 
-    /// Rows `flat..flat + 4` through the four-row kernel: single-position
-    /// decode on a mapped file, Q8-activation types, all four rows in one
-    /// tensor. `None` means "not applicable here", never an error.
+    /// Rows `flat..flat + 4` through the four-row kernel on a mapped file,
+    /// for every position of the job (decode has one, prompt prefill several;
+    /// the four rows stay hot in cache across positions). `None` means "not
+    /// applicable here", never an error.
     fn compute_rows4(&self, flat: usize) -> Option<Result<(), String>> {
         #[cfg(target_arch = "x86_64")]
         {
             let map = self.map.as_ref()?;
-            if self.acts.len() != 1 || !simd::available() {
+            if self.acts.is_empty() || !simd::available() {
                 return None;
             }
-            let ActData::Q8 { qs, d8, sums } = self.acts[0].as_ref() else {
-                return None;
+            let act = self.acts[0].as_ref();
+            let qs_len = match act {
+                ActData::Q8 { qs, .. } | ActData::Q8K { qs, .. } => qs.len(),
             };
             let (t, row) = self.locate(flat);
             let tr = &self.tensors[t];
@@ -334,9 +336,9 @@ impl RowJob {
                 return None;
             }
             let ggml_type = tr.tensor.ggml_type;
-            let (_, block_bytes) = block_format(ggml_type).ok()?;
+            let (block_elements, block_bytes) = block_format(ggml_type).ok()?;
             if !tr.row_bytes.is_multiple_of(block_bytes)
-                || tr.row_bytes / block_bytes * 32 != qs.len()
+                || tr.row_bytes / block_bytes * block_elements != qs_len
             {
                 return None;
             }
@@ -353,14 +355,29 @@ impl RowJob {
                     return Some(Err(e))
                 }
             };
-            // SAFETY: features checked; every row is the same validated width.
-            let values = match unsafe { simd::dot_q8_rows4(rows, ggml_type, qs, d8, sums) }? {
-                Ok(values) => values,
-                Err(e) => return Some(Err(e)),
-            };
-            for (r, value) in values.into_iter().enumerate() {
-                // SAFETY: rows are unique across chunks; position 0 layout.
-                unsafe { *(tr.out.0 as *mut f32).add(row + r) = value };
+            for (position, act) in self.acts.iter().enumerate() {
+                // SAFETY: features checked; every row is the same validated
+                // width, and the activation family matches the weight type.
+                let result = match (ggml_type, act.as_ref()) {
+                    (2 | 6 | 7 | 8 | 20, ActData::Q8 { qs, d8, sums }) => unsafe {
+                        simd::dot_q8_rows4(rows, ggml_type, qs, d8, sums)
+                    },
+                    (11..=14, ActData::Q8K { qs, d8, bsums }) => unsafe {
+                        simd::dot_q8k_rows4(rows, ggml_type, qs, d8, bsums)
+                    },
+                    _ => None,
+                };
+                // A type without a four-row kernel says so at position 0,
+                // before anything is written, so the caller falls back cleanly.
+                let values = match result? {
+                    Ok(values) => values,
+                    Err(e) => return Some(Err(e)),
+                };
+                for (r, value) in values.into_iter().enumerate() {
+                    // SAFETY: (row, position) pairs are unique across chunks;
+                    // the layout is position-major: out[position * rows + row].
+                    unsafe { *(tr.out.0 as *mut f32).add(position * tr.rows + row + r) = value };
+                }
             }
             Some(Ok(()))
         }
@@ -511,10 +528,17 @@ impl WindowModel {
         };
         // One worker per additional logical CPU beyond the caller, bounded
         // by MATVEC_MAX_THREADS. A zero-worker pool falls back to serial.
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get().saturating_sub(1))
-            .unwrap_or(0)
-            .min(MATVEC_MAX_THREADS - 1);
+        // `REND_THREADS` sets the total compute threads (caller included).
+        let workers = match std::env::var("REND_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            Some(total) => total.clamp(1, MATVEC_MAX_THREADS) - 1,
+            None => std::thread::available_parallelism()
+                .map(|n| n.get().saturating_sub(1))
+                .unwrap_or(0)
+                .min(MATVEC_MAX_THREADS - 1),
+        };
         Ok(Self {
             path: path.to_path_buf(),
             reader: WindowReader {
@@ -1911,6 +1935,69 @@ mod tests {
                     vector.to_bits(),
                     "type {ggml_type} blocks {blocks}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn unpacked_scales_match_reference() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..100_000 {
+            let mut scales = [0_u8; 12];
+            for byte in &mut scales {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                *byte = state as u8;
+            }
+            let (sc, mn) = simd::unpack_scales_mins(&scales);
+            for j in 0..8 {
+                assert_eq!(
+                    (sc[j], mn[j]),
+                    scale_min_k4(&scales, j),
+                    "{scales:?} group {j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn four_row_k_kernel_matches_single_rows() {
+        if !simd::available() {
+            return;
+        }
+        let budget = test_budget();
+        for ggml_type in [12_u32, 13] {
+            for blocks in [1_usize, 3, 19] {
+                let (_, _, act) = synthetic_row(ggml_type, blocks, 0xbeef, &budget);
+                let ActData::Q8K { qs, d8, bsums } = &act else {
+                    panic!()
+                };
+                let rows: Vec<Vec<u8>> = (0..4_u64)
+                    .map(|i| synthetic_row(ggml_type, blocks, 0x51 + i * 7, &budget).0)
+                    .collect();
+                // SAFETY: availability checked; equal widths by construction.
+                let four = unsafe {
+                    simd::dot_q8k_rows4(
+                        [&rows[0], &rows[1], &rows[2], &rows[3]],
+                        ggml_type,
+                        qs,
+                        d8,
+                        bsums,
+                    )
+                }
+                .unwrap()
+                .unwrap();
+                for (r, row) in rows.iter().enumerate() {
+                    let single = dot_q8k_row(row, ggml_type, qs, d8, bsums).unwrap();
+                    assert_eq!(
+                        single.to_bits(),
+                        four[r].to_bits(),
+                        "type {ggml_type} blocks {blocks} row {r}"
+                    );
+                }
             }
         }
     }
