@@ -414,8 +414,10 @@ pub(super) unsafe fn dot_q8k_rows4(
     bsums: &[i32],
 ) -> Option<Result<[f32; 4], String>> {
     let totals = match ggml_type {
+        11 => dot_q3k_rows4(rows, qs, d8),
         12 => dot_q45k_rows4::<false, 144>(rows, qs, d8, bsums),
         13 => dot_q45k_rows4::<true, 176>(rows, qs, d8, bsums),
+        14 => dot_q6k_rows4(rows, qs, d8, bsums),
         _ => return None,
     };
     Some(if totals.iter().all(|t| t.is_finite()) {
@@ -686,6 +688,116 @@ unsafe fn dot_q3k_row(encoded: &[u8], qs: &[i8], d8: &[f32]) -> f32 {
     let mut acc_lanes = [0_f32; 8];
     _mm256_storeu_ps(acc_lanes.as_mut_ptr(), acc);
     super::hsum8(acc_lanes)
+}
+
+/// Four Q3_K rows against one Q8_K activation: each row runs exactly the
+/// [`dot_q3k_row`] sequence; the eight activation group loads are shared.
+///
+/// SAFETY: as [`dot_q3k_row`], for four rows of equal validated width.
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+unsafe fn dot_q3k_rows4(rows: [&[u8]; 4], qs: &[i8], d8: &[f32]) -> [f32; 4] {
+    let blocks = rows[0].len() / 110;
+    let mut acc = [_mm256_setzero_ps(); 4];
+    for (b, &db) in d8.iter().enumerate().take(blocks) {
+        let blk = |r: usize| std::slice::from_raw_parts(rows[r].as_ptr().add(b * 110), 110);
+        let blks = [blk(0), blk(1), blk(2), blk(3)];
+        let mut hbits = [_mm256_setzero_si256(); 4];
+        let mut scales = [[0_i32; 16]; 4];
+        let mut d = [0_f32; 4];
+        for r in 0..4 {
+            d[r] = db * half(u16::from_le_bytes([blks[r][108], blks[r][109]]));
+            hbits[r] = _mm256_loadu_si256(blks[r].as_ptr() as *const __m256i);
+            scales[r] = super::q3k_scales(&blks[r][96..108]);
+        }
+        let mut sumi = [_mm256_setzero_si256(); 4];
+        macro_rules! group {
+            ($g:literal, $shift:literal) => {{
+                let x = _mm256_loadu_si256(qs.as_ptr().add(b * 256 + $g * 32) as *const __m256i);
+                for r in 0..4 {
+                    let sc = [scales[r][2 * $g] as i16, scales[r][2 * $g + 1] as i16];
+                    sumi[r] = q3k_group::<$g, $shift>(hbits[r], &blks[r][32..96], x, sc, sumi[r]);
+                }
+            }};
+        }
+        group!(0, 0);
+        group!(1, 2);
+        group!(2, 4);
+        group!(3, 6);
+        group!(4, 0);
+        group!(5, 2);
+        group!(6, 4);
+        group!(7, 6);
+        for r in 0..4 {
+            acc[r] = fma_lanes(acc[r], d[r], sumi[r]);
+        }
+    }
+    let mut out = [0_f32; 4];
+    for r in 0..4 {
+        let mut lanes = [0_f32; 8];
+        _mm256_storeu_ps(lanes.as_mut_ptr(), acc[r]);
+        out[r] = super::hsum8(lanes);
+    }
+    out
+}
+
+/// Four Q6_K rows against one Q8_K activation: each row runs exactly the
+/// [`dot_q6k_row`] sequence; activation loads and block sums are shared.
+///
+/// SAFETY: as [`dot_q6k_row`], for four rows of equal validated width.
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+unsafe fn dot_q6k_rows4(rows: [&[u8]; 4], qs: &[i8], d8: &[f32], bsums: &[i32]) -> [f32; 4] {
+    let blocks = rows[0].len() / 210;
+    let mut acc = [_mm256_setzero_ps(); 4];
+    for (b, &db) in d8.iter().enumerate().take(blocks) {
+        let blk = |r: usize| std::slice::from_raw_parts(rows[r].as_ptr().add(b * 210), 210);
+        let blks = [blk(0), blk(1), blk(2), blk(3)];
+        let mut bs16 = [0_i16; 16];
+        for (t, &v) in bs16.iter_mut().zip(&bsums[b * 16..b * 16 + 16]) {
+            *t = v as i16;
+        }
+        let q8sums = _mm256_loadu_si256(bs16.as_ptr() as *const __m256i);
+        let mut d = [0_f32; 4];
+        let mut sub = [_mm256_setzero_si256(); 4];
+        for r in 0..4 {
+            d[r] = db * half(u16::from_le_bytes([blks[r][208], blks[r][209]]));
+            let sc16 =
+                _mm256_cvtepi8_epi16(_mm_loadu_si128(blks[r][192..208].as_ptr() as *const __m128i));
+            sub[r] = _mm256_slli_epi32::<5>(_mm256_madd_epi16(q8sums, sc16));
+        }
+        let mut sumi = [_mm256_setzero_si256(); 4];
+        macro_rules! group {
+            ($g:literal, $j:literal, $k:literal) => {{
+                let x = _mm256_loadu_si256(qs.as_ptr().add(b * 256 + $g * 32) as *const __m256i);
+                for r in 0..4 {
+                    let scales = &blks[r][192..208];
+                    let sc = [
+                        i16::from(scales[2 * $g] as i8),
+                        i16::from(scales[2 * $g + 1] as i8),
+                    ];
+                    sumi[r] =
+                        q6k_group::<$j, $k>(&blks[r][0..128], &blks[r][128..192], x, sc, sumi[r]);
+                }
+            }};
+        }
+        group!(0, 0, 0);
+        group!(1, 0, 1);
+        group!(2, 0, 2);
+        group!(3, 0, 3);
+        group!(4, 1, 0);
+        group!(5, 1, 1);
+        group!(6, 1, 2);
+        group!(7, 1, 3);
+        for r in 0..4 {
+            acc[r] = fma_lanes(acc[r], d[r], _mm256_sub_epi32(sumi[r], sub[r]));
+        }
+    }
+    let mut out = [0_f32; 4];
+    for r in 0..4 {
+        let mut lanes = [0_f32; 8];
+        _mm256_storeu_ps(lanes.as_mut_ptr(), acc[r]);
+        out[r] = super::hsum8(lanes);
+    }
+    out
 }
 
 /// One 32-element Q6_K group: the unsigned 6-bit weight (low nibble or

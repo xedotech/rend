@@ -1969,7 +1969,7 @@ mod tests {
             return;
         }
         let budget = test_budget();
-        for ggml_type in [12_u32, 13] {
+        for ggml_type in [11_u32, 12, 13, 14] {
             for blocks in [1_usize, 3, 19] {
                 let (_, _, act) = synthetic_row(ggml_type, blocks, 0xbeef, &budget);
                 let ActData::Q8K { qs, d8, bsums } = &act else {
