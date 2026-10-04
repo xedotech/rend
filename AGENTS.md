@@ -15,3 +15,16 @@ Work in the ordered stages in `docs/PRODUCT_CONTRACT.md`. Make the next stage re
 Keep the Linux executable `rend`. In a Windows package, use `Rend.exe` for the GUI and `rend-cli.exe` for the CLI. Never put `rend.exe` beside `Rend.exe` on a case-insensitive filesystem. Refuse a `gguf` label until the packaged decoder really runs. Models are fetched on demand, with provenance and integrity verification before release.
 
 At every milestone distinguish **implemented source**, **compiled**, **locally measured**, and **release verified**. A 3 MiB file scanned through a 1 MiB buffer has a structural CM of 3; this does not mean a 3 MiB model can decode under 1 MiB of RAM or that compute has tripled. Current IO results on the build VM show no reliable gain. See `docs/BENCHMARKS.md`.
+
+## Cursor Cloud specific instructions
+
+The default Cloud Agent image includes Rust 1.83. `rend-app` requires Rust 1.95 or newer (`crates/rend-app/Cargo.toml`). Environment install selects the current stable toolchain and the Linux desktop packages from `.github/workflows/platform-ci.yml`, plus `libxkbcommon-x11-dev`, which the egui window loads at runtime.
+
+From `/workspace`:
+
+- `cargo fmt --all --check`
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`
+- `cargo test --workspace --locked`
+- `bash scripts/product-smoke.sh` — structural DRAM fixture reports GREEN; on a machine without a GPU, VRAM reports UNSUPPORTED and the command exits 0
+
+Launch the desktop binary `target/debug/rend-desktop` with `LIBGL_ALWAYS_SOFTWARE=1` when the VM has no GPU. There is no boot-time service. Proof, chat, and the five views run on demand.
