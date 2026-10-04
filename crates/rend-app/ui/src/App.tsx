@@ -36,7 +36,11 @@ function useShortcuts() {
       } else if (mod && e.key === ",") {
         e.preventDefault();
         setView("settings");
-      } else if (e.key === "Escape" && !palette && snap?.running.chat_session !== null) {
+      } else if (e.key === "Escape" && !palette && snap !== null && snap.running.chat_session !== null) {
+        // Escape inside a text field means "cancel this edit" — a rename
+        // or the composer — not "stop the answer".
+        const el = e.target as HTMLElement | null;
+        if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
         void call("stop");
       }
     };

@@ -251,12 +251,15 @@ pub fn start_external(request: ExternalRequest) -> Result<ChatRun, String> {
         let log = log.clone();
         thread::spawn(move || {
             let mut chunk = [0_u8; 1024];
+            let mut pending = Vec::new();
             while let Ok(n) = errors.read(&mut chunk) {
                 if n == 0 {
                     break;
                 }
                 if let Ok(mut text) = log.lock() {
-                    text.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                    if let Some(decoded) = push_text(&mut pending, &chunk[..n]) {
+                        text.push_str(&decoded);
+                    }
                     if text.len() > 16 * 1024 {
                         let cut = text.len() - 8 * 1024;
                         let cut = (cut..text.len())
@@ -264,6 +267,11 @@ pub fn start_external(request: ExternalRequest) -> Result<ChatRun, String> {
                             .unwrap_or(cut);
                         text.drain(..cut);
                     }
+                }
+            }
+            if !pending.is_empty() {
+                if let Ok(mut text) = log.lock() {
+                    text.push_str(&String::from_utf8_lossy(&pending));
                 }
             }
         });
@@ -275,6 +283,9 @@ pub fn start_external(request: ExternalRequest) -> Result<ChatRun, String> {
     let limit_mib = job.as_ref().map(|job| job.limit_mib()).unwrap_or(0);
     #[cfg(not(windows))]
     let limit_mib = 0_u32;
+    // The user asked for a cap but no job attached: never imply their
+    // limit held — say plainly that it was not applied.
+    let limit_dropped = request.engine_limit_mib > 0 && limit_mib == 0;
     let child = Arc::new(Mutex::new(child));
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
@@ -299,25 +310,42 @@ pub fn start_external(request: ExternalRequest) -> Result<ChatRun, String> {
         thread::spawn(move || {
             let started = Instant::now();
             let mut chunk = [0_u8; 256];
+            // Pipes split anywhere — a multi-byte character can straddle two
+            // reads, so keep a carry buffer and decode only complete text.
+            let mut pending: Vec<u8> = Vec::new();
             loop {
                 match output.read(&mut chunk) {
                     Ok(0) => break,
                     Ok(n) => {
                         let _ = tx.send(ChatEvent::Token);
-                        if tx
-                            .send(ChatEvent::Text(String::from_utf8_lossy(&chunk[..n]).into()))
-                            .is_err()
-                        {
-                            break;
+                        if let Some(text) = push_text(&mut pending, &chunk[..n]) {
+                            if tx.send(ChatEvent::Text(text)).is_err() {
+                                break;
+                            }
                         }
                     }
                     Err(_) => break,
                 }
             }
-            let status = child
-                .lock()
-                .map_err(|e| e.to_string())
-                .and_then(|mut process| process.wait().map_err(|e| e.to_string()));
+            if !pending.is_empty() {
+                let _ = tx.send(ChatEvent::Text(
+                    String::from_utf8_lossy(&pending).into_owned(),
+                ));
+            }
+            // Poll the exit rather than holding the child lock across
+            // `wait()`: `stop()` needs the same lock to reach `kill()`,
+            // and blocking here froze the whole app for the engine's run.
+            let status = loop {
+                let polled = child
+                    .lock()
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut process| process.try_wait().map_err(|e| e.to_string()));
+                match polled {
+                    Ok(Some(status)) => break Ok(status),
+                    Ok(None) => thread::sleep(Duration::from_millis(50)),
+                    Err(error) => break Err(error),
+                }
+            };
             // Let the log reader and the memory watch finish before reporting.
             thread::sleep(Duration::from_millis(50));
             // The job's accounting outlives the process, so its exact peak is
@@ -350,12 +378,14 @@ pub fn start_external(request: ExternalRequest) -> Result<ChatRun, String> {
                             started.elapsed(),
                             peak,
                             limit_mib,
+                            limit_dropped,
                         ))
                     }
                     Ok(status) => ChatEvent::Failed(external_stop_reason(
                         &status.to_string(),
                         &last_error_line(&log_text),
                         limit_mib,
+                        limit_dropped,
                     )),
                     Err(error) => ChatEvent::Failed(format!("The external engine failed: {error}")),
                 }
@@ -471,6 +501,7 @@ fn external_meta(
     elapsed: Duration,
     peak: Option<u64>,
     limit_mib: u32,
+    limit_dropped: bool,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
     if let Some(tokens) = stats.eval_tokens {
@@ -487,6 +518,9 @@ fn external_meta(
         // The peak never arrived but the cap was enforced: report the limit.
         (None, limit) => parts.push(format!("{limit} MiB limit")),
     }
+    if limit_dropped {
+        parts.push("requested memory limit not applied".into());
+    }
     if parts.len() == 1 {
         // The engine printed no timings and no peak was readable: only
         // Rend's own wall clock is known.
@@ -495,12 +529,47 @@ fn external_meta(
     format!("{} (llama.cpp)", parts.join(" · "))
 }
 
+/// Lossy-decodes the longest complete UTF-8 prefix of `pending` after
+/// appending `bytes`, keeping a split trailing sequence for the next
+/// chunk. Pipe reads cut anywhere — including inside a multi-byte
+/// character — and decoding each chunk alone would turn splits into "�".
+fn push_text(pending: &mut Vec<u8>, bytes: &[u8]) -> Option<String> {
+    pending.extend_from_slice(bytes);
+    match std::str::from_utf8(pending) {
+        Ok(text) => {
+            let text = text.to_string();
+            pending.clear();
+            (!text.is_empty()).then_some(text)
+        }
+        Err(error) if error.error_len().is_some() => {
+            // Genuinely invalid bytes: decode them lossily and move on
+            // rather than carrying them forever.
+            let text = String::from_utf8_lossy(pending).into_owned();
+            pending.clear();
+            Some(text)
+        }
+        Err(error) => {
+            let valid = error.valid_up_to();
+            if valid == 0 {
+                return None;
+            }
+            let text = std::str::from_utf8(&pending[..valid]).ok()?.to_owned();
+            pending.drain(..valid);
+            Some(text)
+        }
+    }
+}
+
 /// The failure line when llama.cpp exits on its own. Under a Job Object
 /// memory cap an allocation simply fails, and the engine's own last line
 /// often will not say that was why — so the wording admits it may have been.
-fn external_stop_reason(status: &str, detail: &str, limit_mib: u32) -> String {
+fn external_stop_reason(status: &str, detail: &str, limit_mib: u32, limit_dropped: bool) -> String {
     if limit_mib > 0 {
         format!("llama.cpp stopped (it may have hit the {limit_mib} MiB limit): {detail}")
+    } else if limit_dropped {
+        format!(
+            "The external engine stopped with an error ({status}); the requested memory limit was not applied: {detail}"
+        )
     } else {
         format!("The external engine stopped with an error ({status}): {detail}")
     }
@@ -593,13 +662,25 @@ mod tests {
     fn the_finished_line_reports_measured_numbers() {
         // No limit: the peak is reported as measured, not limited.
         let stats = perf_stats(PERF_LOG);
-        let meta = external_meta(&stats, Duration::from_millis(500), Some(432_041_824), 0);
+        let meta = external_meta(
+            &stats,
+            Duration::from_millis(500),
+            Some(432_041_824),
+            0,
+            false,
+        );
         assert_eq!(
             meta,
             "9 tokens · 0.5 s · 26.0 tok/s · peak 412 MiB (measured, not limited) (llama.cpp)"
         );
         // A limit: the same peak is shown against the cap.
-        let meta = external_meta(&stats, Duration::from_millis(500), Some(432_041_824), 1024);
+        let meta = external_meta(
+            &stats,
+            Duration::from_millis(500),
+            Some(432_041_824),
+            1024,
+            false,
+        );
         assert_eq!(
             meta,
             "9 tokens · 0.5 s · 26.0 tok/s · peak 412 MiB of 1024 MiB limit (llama.cpp)"
@@ -609,7 +690,13 @@ mod tests {
     #[test]
     fn the_finished_line_never_invents_numbers() {
         // No timings and no peak: only Rend's wall clock is reported.
-        let meta = external_meta(&PerfStats::default(), Duration::from_millis(500), None, 0);
+        let meta = external_meta(
+            &PerfStats::default(),
+            Duration::from_millis(500),
+            None,
+            0,
+            false,
+        );
         assert_eq!(meta, "0.5 s · measured by llama.cpp");
         // A measured peak still shows when the engine printed no timings.
         let meta = external_meta(
@@ -617,6 +704,18 @@ mod tests {
             Duration::from_millis(500),
             Some(432_041_824),
             0,
+            true,
+        );
+        assert_eq!(
+            meta,
+            "0.5 s · peak 412 MiB (measured, not limited) · requested memory limit not applied (llama.cpp)"
+        );
+        let meta = external_meta(
+            &PerfStats::default(),
+            Duration::from_millis(500),
+            Some(432_041_824),
+            0,
+            false,
         );
         assert_eq!(
             meta,
@@ -624,16 +723,22 @@ mod tests {
         );
         // Off Windows there is no peak segment and no limit either.
         let stats = perf_stats(PERF_LOG);
-        let meta = external_meta(&stats, Duration::from_millis(500), None, 0);
+        let meta = external_meta(&stats, Duration::from_millis(500), None, 0, false);
         assert_eq!(meta, "9 tokens · 0.5 s · 26.0 tok/s (llama.cpp)");
         // A limit was enforced but no peak arrived: the cap still reports.
         let stats = perf_stats(PERF_LOG);
-        let meta = external_meta(&stats, Duration::from_millis(500), None, 1024);
+        let meta = external_meta(&stats, Duration::from_millis(500), None, 1024, false);
         assert_eq!(
             meta,
             "9 tokens · 0.5 s · 26.0 tok/s · 1024 MiB limit (llama.cpp)"
         );
-        let meta = external_meta(&PerfStats::default(), Duration::from_millis(500), None, 512);
+        let meta = external_meta(
+            &PerfStats::default(),
+            Duration::from_millis(500),
+            None,
+            512,
+            false,
+        );
         assert_eq!(meta, "0.5 s · 512 MiB limit (llama.cpp)");
     }
 
@@ -671,16 +776,40 @@ mod tests {
     #[test]
     fn a_stopped_engine_admits_the_limit() {
         // No limit: the same plain error line as always.
-        let plain = external_stop_reason("exit code: 1", "out of memory", 0);
+        let plain = external_stop_reason("exit code: 1", "out of memory", 0, false);
         assert_eq!(
             plain,
             "The external engine stopped with an error (exit code: 1): out of memory"
         );
         // With a cap the wording admits the limit may be why.
-        let capped = external_stop_reason("exit code: 1", "failed to allocate", 768);
+        let capped = external_stop_reason("exit code: 1", "failed to allocate", 768, false);
         assert_eq!(
             capped,
             "llama.cpp stopped (it may have hit the 768 MiB limit): failed to allocate"
         );
+        // A requested limit that never attached is admitted, not implied.
+        let dropped = external_stop_reason("exit code: 1", "out of memory", 0, true);
+        assert!(dropped.contains("limit was not applied"), "{dropped}");
+    }
+
+    #[test]
+    fn split_utf8_decodes_only_complete_text() {
+        // "·" is two bytes; a pipe chunk that cuts between them must not
+        // emit a replacement character or lose the character.
+        let dot = "·".as_bytes();
+        let mut pending = Vec::new();
+        assert_eq!(push_text(&mut pending, &dot[..1]), None);
+        assert_eq!(push_text(&mut pending, &dot[1..]), Some("·".to_string()));
+        // Text around a split comes through in order and intact.
+        let mut pending = Vec::new();
+        assert_eq!(push_text(&mut pending, b"fine"), Some("fine".to_string()));
+        assert_eq!(push_text(&mut pending, &dot[..1]), None);
+        let text = push_text(&mut pending, &[dot[1], b'x']);
+        assert_eq!(text, Some("·x".to_string()));
+        // Genuinely invalid bytes are reported once, not carried forever.
+        let mut pending = Vec::new();
+        let bad = push_text(&mut pending, &[0xFF, b'y']);
+        assert_eq!(bad, Some("�y".to_string()));
+        assert!(pending.is_empty());
     }
 }

@@ -139,7 +139,9 @@ function MemoryPanel({ overlay }: { overlay?: boolean }) {
       {snap.saved.engine === "external" ? (
         <p className="text-[13px] leading-relaxed text-text-2">
           {snap.platform === "windows"
-            ? "llama.cpp runs as a separate program. Rend doesn't limit its memory but does measure it — the peak appears under each finished answer."
+            ? snap.saved.engine_limit_mib > 0
+              ? `llama.cpp runs as a separate program inside a ${snap.saved.engine_limit_mib} MiB memory limit Rend sets for it — Windows reports the peak under each finished answer.`
+              : "llama.cpp runs as a separate program. Rend doesn't limit its memory but does measure it — the peak appears under each finished answer."
             : "llama.cpp runs as a separate program. Rend doesn't manage or measure its memory, so there's nothing to show here."}
         </p>
       ) : !shown ? (
@@ -276,7 +278,9 @@ export function ChatView() {
               {snap.saved.engine === "rend"
                 ? "Answers each question on its own · a few seconds per token"
                 : snap.platform === "windows"
-                  ? "llama.cpp · memory measured, not limited by Rend"
+                  ? snap.saved.engine_limit_mib > 0
+                    ? `llama.cpp · memory limited to ${snap.saved.engine_limit_mib} MiB by Rend`
+                    : "llama.cpp · memory measured, not limited by Rend"
                   : "llama.cpp · memory not limited by Rend"}
             </div>
           </div>

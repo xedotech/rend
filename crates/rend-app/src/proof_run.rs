@@ -55,7 +55,11 @@ fn run(
         when: system::now(),
         limit_mib,
         outcome: Outcome::Failed,
-        enforced: cfg!(windows),
+        // Only claimed once the workload demonstrably ran inside the Job
+        // Object — the kernel-peak line perf-launch prints after a real
+        // capped run. Every early return stays false rather than letting
+        // a failed or cancelled test claim enforcement.
+        enforced: false,
         process_peak: None,
         owner_peak: None,
         weights: 0,
@@ -156,6 +160,10 @@ fn run(
         record.activations = stats.activations;
     }
     record.process_peak = parse_kernel_peak(&err);
+    // perf-launch prints the kernel peak only after the workload actually
+    // ran inside the Job Object — so its presence is the enforcement proof,
+    // not the platform the test happened to run on.
+    record.enforced = record.process_peak.is_some();
     let (outcome, detail) = classify(status.success(), record.enforced, stats.is_some(), &err);
     record.outcome = outcome;
     record.detail = detail;
@@ -243,7 +251,11 @@ pub fn classify(success: bool, enforced: bool, has_stats: bool, stderr: &str) ->
     let out_of_memory = lower.contains("exceeded")
         || lower.contains("memory allocation of")
         || lower.contains("out of memory");
-    if out_of_memory || (enforced && inner.is_none()) {
+    // "didn't fit" needs positive evidence the cap was the cause — the
+    // workload-died-under-cap marker perf-launch prints — not just "ran on
+    // Windows with no parseable error", which describes any silent crash.
+    let capped_exit = lower.contains("under the memory cap");
+    if out_of_memory || (enforced && capped_exit && inner.is_none()) {
         return (
             Outcome::DidNotFit,
             "The answer needed more memory than the limit allowed.".into(),

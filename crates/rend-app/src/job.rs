@@ -183,8 +183,14 @@ impl EngineJob {
         let ok =
             unsafe { AssignProcessToJobObject(self.handle.0, child.as_raw_handle() as HANDLE) };
         if ok == 0 {
-            resume_process(child.id());
-            return Attach::Plain;
+            // Same rule as the jobbed path: a suspended process that cannot
+            // be resumed would sit forever, so kill it and let the caller
+            // start a normal one.
+            if resume_process(child.id()) {
+                return Attach::Plain;
+            }
+            let _ = child.kill();
+            return Attach::Dead;
         }
         if resume_process(child.id()) {
             Attach::Jobbed
