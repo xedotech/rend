@@ -870,14 +870,15 @@ impl RendApp {
             ui.label("License file");
             ui.text_edit_singleline(&mut self.license_file);
             if ui.button("Import").clicked() {
-                match license::import_unverified(
+                match license::import_envelope(
                     Path::new(&self.license_file),
                     &paths::config_dir().join("entitlement.license"),
                 ) {
-                    Ok(_) => {
-                        self.notice =
-                            "Imported, but issuer signature unverified; not a paid entitlement."
-                                .into()
+                    Ok(()) => {
+                        self.notice = format!(
+                            "Stored the license file. {}",
+                            license::status(&paths::config_dir().join("entitlement.license"))
+                        );
                     }
                     Err(e) => self.notice = e.to_string(),
                 }
