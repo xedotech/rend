@@ -62,6 +62,7 @@ export interface Saved {
   genperf_program: string;
   genperf_file: string;
   genperf_prefetch: boolean;
+  genperf_priority: boolean;
   watch_dir: string;
 }
 

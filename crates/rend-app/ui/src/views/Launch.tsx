@@ -22,8 +22,12 @@ function PathRow({ label, value, placeholder, onPick }: { label: string; value: 
 const MEASURED: [string, string, string][] = [
   ["Video encode on the CPU (ffmpeg), Linux test machine", "0.993×", "No gain"],
   ["Reading one large file, Linux test machine", "1.013×", "No reliable gain"],
+  ["Reading a 412 MiB file after cache eviction, Windows test PC", "0.7–1.2×", "No reliable gain"],
+  ["Higher priority while busy loops saturated the CPU, Windows test PC", "2.3–3.5×", "Faster under load"],
   ["Your apps and files", "–", "Not measured"],
 ];
+
+const osName = (s: { machine: { os: string }; platform: string }) => (s.platform === "macos" ? "macOS" : s.machine.os);
 
 export function LaunchView() {
   const { snap, act, toast } = useUI();
@@ -31,6 +35,8 @@ export function LaunchView() {
   if (!snap) return null;
   const s = snap.saved;
   const linux = snap.platform === "linux";
+  const windows = snap.platform === "windows";
+  const readAhead = linux || windows;
   const preview = s.genperf_program ? `${fileName(s.genperf_program)}${s.genperf_file ? ` "${s.genperf_file}"` : ""}` : "";
   return (
     <>
@@ -38,7 +44,7 @@ export function LaunchView() {
       <div className="flex min-h-0 flex-1 flex-col gap-7 overflow-y-auto px-8 pb-8">
         <PageHeader title="Launch an app" />
         <p className="-mt-4 max-w-[70ch] text-[13px] text-text-2">
-          Open an app and its file through Rend. On Linux, Rend can ask the system to read the file ahead of time. That helps only when the app is waiting on the disk.
+          Open an app and its file through Rend. Rend can read the file into the OS cache first, and on Windows ask for a bigger CPU share. These help only when the app is waiting on the disk or the processor.
         </p>
         <section className="max-w-[860px] border-t border-line">
           <PathRow
@@ -61,8 +67,21 @@ export function LaunchView() {
           />
           <div className="grid grid-cols-[140px_minmax(0,1fr)_auto] items-center gap-4 border-b border-line py-3.5">
             <span className="text-text-2">Read ahead</span>
-            <span className="text-[12.5px] text-text-3">{linux ? "Asks the system to read the file before the app opens it." : `Linux only for now. On ${snap.machine.os} the app still opens with your file.`}</span>
-            <Toggle label="Read the file ahead of time" on={linux && s.genperf_prefetch} disabled={!linux} onChange={(v) => void act("update_settings", { patch: { genperf_prefetch: v } })} />
+            <span className="text-[12.5px] text-text-3">
+              {readAhead
+                ? "Reads the file into the OS cache first. Helps only when the app waits on the disk."
+                : `Not available on ${osName(snap)} yet — the app still opens with your file.`}
+            </span>
+            <Toggle label="Read the file ahead of time" on={readAhead && s.genperf_prefetch} disabled={!readAhead} onChange={(v) => void act("update_settings", { patch: { genperf_prefetch: v } })} />
+          </div>
+          <div className="grid grid-cols-[140px_minmax(0,1fr)_auto] items-center gap-4 border-b border-line py-3.5">
+            <span className="text-text-2">Higher priority</span>
+            <span className="text-[12.5px] text-text-3">
+              {windows
+                ? "Asks Windows for more CPU share. Helps only under load; ends when the app exits."
+                : `Windows only — the app still opens normally on ${osName(snap)}.`}
+            </span>
+            <Toggle label="Higher priority" on={windows && s.genperf_priority} disabled={!windows} onChange={(v) => void act("update_settings", { patch: { genperf_priority: v } })} />
           </div>
           {preview && (
             <div className="grid grid-cols-[140px_minmax(0,1fr)] items-center gap-4 border-b border-line py-3.5">

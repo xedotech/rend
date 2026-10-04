@@ -49,6 +49,7 @@ pub struct SettingsPatch {
     genperf_program: Option<String>,
     genperf_file: Option<String>,
     genperf_prefetch: Option<bool>,
+    genperf_priority: Option<bool>,
 }
 
 #[tauri::command]
@@ -109,6 +110,9 @@ pub fn update_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Repl
     }
     if let Some(v) = patch.genperf_prefetch {
         s.genperf_prefetch = v;
+    }
+    if let Some(v) = patch.genperf_priority {
+        s.genperf_priority = v;
     }
     state.persist(&inner);
     Ok(inner.snapshot())
@@ -773,33 +777,100 @@ pub fn structural_check(state: State<'_, AppState>, kind: String) -> Reply<Strin
 
 // ---------- launch, boost, license, folders ----------
 
+/// Opens the chosen app with its file. The read-ahead runs on a second
+/// thread so it overlaps the app's own startup instead of delaying it, and
+/// the whole launch runs off the UI thread because a large file can take
+/// seconds to pull into the cache. The reply says exactly what happened —
+/// a measured read rate on Windows, a hint on Linux, a failure as a failure.
 #[tauri::command]
-pub fn launch_app(state: State<'_, AppState>) -> Reply<String> {
-    let inner = state.lock();
-    let program = PathBuf::from(inner.saved.genperf_program.trim());
+pub async fn launch_app(state: State<'_, AppState>) -> Reply<String> {
+    let (program, file, prefetch, priority) = {
+        let inner = state.lock();
+        (
+            PathBuf::from(inner.saved.genperf_program.trim()),
+            inner.saved.genperf_file.trim().to_owned(),
+            inner.saved.genperf_prefetch,
+            inner.saved.genperf_priority,
+        )
+    };
     if !program.is_file() {
         return Err("Choose the app to open first.".into());
     }
-    let file = inner.saved.genperf_file.trim().to_owned();
-    let mut note = "The file wasn't read ahead.".to_string();
-    if cfg!(target_os = "linux") && inner.saved.genperf_prefetch && !file.is_empty() {
-        note = match genperf::advise(Path::new(&file)) {
-            Ok(()) => "Asked Linux to read the file ahead.".into(),
-            Err(error) => format!("Reading ahead failed ({error}); the app opened anyway."),
-        };
-    }
-    let mut command = Command::new(&program);
+    tauri::async_runtime::spawn_blocking(move || {
+        launch_blocking(&program, &file, prefetch, priority)
+    })
+    .await
+    .map_err(|e| format!("The launch didn't finish: {e}"))?
+}
+
+fn launch_blocking(program: &Path, file: &str, prefetch: bool, priority: bool) -> Reply<String> {
+    // The warm-up thread starts before the spawn so its reading overlaps the
+    // app's own startup; it is joined before replying so the message reports
+    // a measured read, never a promised one.
+    let advise_supported = cfg!(any(target_os = "linux", windows));
+    let warming = if prefetch && !file.is_empty() && advise_supported {
+        let path = PathBuf::from(file);
+        Some(thread::spawn(move || genperf::advise(&path)))
+    } else {
+        None
+    };
+    let mut command = Command::new(program);
     if !file.is_empty() {
-        command.arg(&file);
+        command.arg(file);
     }
-    command
+    let child = command
         .spawn()
         .map_err(|e| format!("Couldn't open the app: {e}"))?;
+    let priority_note = if priority {
+        #[cfg(windows)]
+        {
+            Some(match genperf::raise_priority(&child) {
+                Ok(()) => "Higher priority set.".to_string(),
+                Err(error) => {
+                    format!("Higher priority failed ({error}); the app still opened.")
+                }
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            Some("Higher priority is Windows only.".to_string())
+        }
+    } else {
+        None
+    };
+    // Closing the handle does not stop the app; it runs on its own.
+    drop(child);
+    let mut note = String::new();
+    match warming {
+        Some(warming) => match warming.join() {
+            Ok(Ok(done)) if done.read_through => {
+                let mib = done.bytes as f64 / 1_048_576.0;
+                note = format!(
+                    " Read {mib:.0} MiB ahead at {:.0} MiB/s.",
+                    mib / done.seconds.max(1e-9)
+                );
+            }
+            Ok(Ok(_)) => " Asked the system to read the file ahead.".clone_into(&mut note),
+            Ok(Err(error)) => {
+                note = format!(" Reading ahead failed ({error}); the app opened anyway.")
+            }
+            Err(_) => " Reading ahead didn't finish; the app opened anyway.".clone_into(&mut note),
+        },
+        None if prefetch && !file.is_empty() => {
+            " Read ahead isn't available on this system.".clone_into(&mut note)
+        }
+        None if !file.is_empty() => " The file wasn't read ahead.".clone_into(&mut note),
+        None => {}
+    }
+    if let Some(priority) = priority_note {
+        note.push(' ');
+        note.push_str(&priority);
+    }
     let name = program
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    Ok(format!("Opened {name}. {note}"))
+    Ok(format!("Opened {name}.{note}"))
 }
 
 #[tauri::command]
@@ -852,6 +923,24 @@ pub fn reset_setup(state: State<'_, AppState>) -> Snapshot {
 
 #[cfg(test)]
 mod tests {
+    /// `launch_blocking` must report only what it really did: a measured
+    /// read-ahead and the priority call actually applied to the child.
+    /// `whoami <arg>` errors out and exits at once, so no test app is left
+    /// running.
+    #[cfg(windows)]
+    #[test]
+    fn launch_reports_what_it_did() {
+        use std::path::PathBuf;
+        let program = PathBuf::from(r"C:\Windows\System32\whoami.exe");
+        let file = std::env::temp_dir().join(format!("rend-launch-{}.bin", std::process::id()));
+        std::fs::write(&file, vec![3u8; 2 * 1024 * 1024]).unwrap();
+        let message = super::launch_blocking(&program, file.to_str().unwrap(), true, true).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert!(message.starts_with("Opened whoami.exe."), "{message}");
+        assert!(message.contains("MiB ahead at"), "{message}");
+        assert!(message.contains("Higher priority set."), "{message}");
+    }
+
     /// The scan report must parse as JSON on every platform.
     #[test]
     fn diagnosis_json_parses_everywhere() {

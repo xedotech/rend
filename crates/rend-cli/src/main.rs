@@ -257,12 +257,19 @@ fn ai_rend(
     let start = Instant::now();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
-    let result = qwen_window::generate_greedy_with(
+    let prompt_count = ids.len();
+    let mut prompt_done = start;
+    let result = qwen_window::generate_greedy_observed(
         &mut model,
         &ids,
         max_tokens as usize,
         &tracker,
         &cancel,
+        |read| {
+            if read == prompt_count {
+                prompt_done = Instant::now();
+            }
+        },
         |id| {
             if Some(id) == eos {
                 return Ok(());
@@ -286,21 +293,43 @@ fn ai_rend(
     }
     out.write_all(b"\n").map_err(|e| format!("stdout: {e}"))?;
     let seconds = start.elapsed().as_secs_f64();
+    let prompt_seconds = prompt_done.duration_since(start).as_secs_f64();
+    let decode_seconds = (seconds - prompt_seconds).max(0.0);
+    let decode_tokens = result.token_ids.len().saturating_sub(1);
     let tokens = result.token_ids.len();
+    if env::var("REND_DEBUG_TOKEN_IDS").is_ok() {
+        eprintln!("rend-token-ids {:?}", result.token_ids);
+        let (nanos, calls) = quant_window::matvec_stats();
+        eprintln!(
+            "rend-matvec-stats calls={} total_ms={:.1}",
+            calls,
+            nanos as f64 / 1e6
+        );
+    }
     eprintln!(
-        "Rend engine (experimental): {} tokens in {:.1}s ({:.2} tok/s), KV {} bytes, owner peak {} bytes. \
-         Scalar row-window decode; enforcement composes via `perf-launch --cap-mib`.",
+        "Rend engine (experimental): {} tokens in {:.1}s ({:.2} tok/s), prompt {} tokens in {:.1}s ({:.2} tok/s), \
+         decode {} tokens in {:.1}s ({:.2} tok/s), KV {} bytes, owner peak {} bytes. \
+         AVX2/mmap row-parallel decode (scalar fallback); enforcement composes via `perf-launch --cap-mib`.",
         tokens,
         seconds,
         tokens as f64 / seconds,
+        prompt_count,
+        prompt_seconds,
+        prompt_count as f64 / prompt_seconds.max(1e-9),
+        decode_tokens,
+        decode_seconds,
+        decode_tokens as f64 / decode_seconds.max(1e-9),
         result.kv_bytes,
         tracker.peak()
     );
     // One machine-readable line for the desktop app's live Proof.
     eprintln!(
-        "rend-stats tokens={} seconds={:.3} owner_peak={} limit={} weights={} kv={} activations={}",
+        "rend-stats tokens={} seconds={:.3} prompt_s={:.3} decode_s={:.3} decode_toks={:.2} owner_peak={} limit={} weights={} kv={} activations={}",
         tokens,
         seconds,
+        prompt_seconds,
+        decode_seconds,
+        decode_tokens as f64 / decode_seconds.max(1e-9),
         tracker.peak(),
         tracker.limit_bytes(),
         tracker.peak_by_material(Material::Weights),
@@ -442,13 +471,32 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
         .ok_or("use -- PROGRAM [ARGS...] or --cmd PROGRAM (no shell interpolation)")?;
     let pre = split.map(|n| &args[..n]).unwrap_or(args);
     if let Some(path) = opt(pre, "--prefetch") {
-        genperf::advise(Path::new(path)).map_err(|e| e.to_string())?;
+        let done = genperf::advise(Path::new(path)).map_err(|e| e.to_string())?;
+        if done.read_through {
+            let mib = done.bytes as f64 / 1_048_576.0;
+            eprintln!(
+                "read ahead {:.1} MiB in {:.3} s ({:.0} MiB/s)",
+                mib,
+                done.seconds,
+                mib / done.seconds.max(1e-9)
+            );
+        } else {
+            eprintln!("advised {} bytes (OS hint)", done.bytes);
+        }
     }
     if let Some(dir) = opt(pre, "--prefetch-dir") {
-        let n = genperf::advise_dir(Path::new(dir), 512).map_err(|e| e.to_string())?;
-        eprintln!("advised {n} files");
+        let done = genperf::advise_dir(Path::new(dir), 512).map_err(|e| e.to_string())?;
+        eprintln!(
+            "advised {} files, {:.1} MiB in {:.3} s",
+            done.files,
+            done.bytes as f64 / 1_048_576.0,
+            done.seconds
+        );
     }
     let rest: &[String] = split.map(|n| &args[n + 2..]).unwrap_or(&[]);
+    if has(pre, "--priority") && !cfg!(windows) {
+        return Err("--priority is implemented on Windows only".into());
+    }
     if let Some(cap) = opt(pre, "--cap-mib") {
         let cap_mib: f64 = cap.parse().map_err(|_| "invalid --cap-mib")?;
         if !cap_mib.is_finite() || cap_mib <= 0.0 || cap_mib > 1_048_576.0 {
@@ -481,10 +529,16 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
             return Err("--cap-mib enforcement is implemented on Windows Job Objects only; cgroup enforcement is a separate gate".into());
         }
     }
-    let status = Command::new(command)
+    let mut child = Command::new(command)
         .args(rest)
-        .status()
+        .spawn()
         .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if has(pre, "--priority") {
+        genperf::raise_priority(&child).map_err(|e| format!("priority: {e}"))?;
+        eprintln!("priority: above normal set on the launched process");
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
     if status.success() {
         Ok(())
     } else {
@@ -612,7 +666,7 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend [--budget-mib N]] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n diagnose [--json]  (read-only This PC scan)\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend [--budget-mib N]] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--priority] [--cap-mib N] -- PROGRAM [ARGS...]\n diagnose [--json]  (read-only This PC scan)\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
 }
 #[cfg(test)]
 mod tests {

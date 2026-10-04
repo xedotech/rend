@@ -132,6 +132,9 @@ pub struct Saved {
     pub genperf_program: String,
     pub genperf_file: String,
     pub genperf_prefetch: bool,
+    /// Launch the chosen app one step above normal CPU priority. Windows
+    /// only; absent in old state files, where it stays off.
+    pub genperf_priority: bool,
     pub watch_dir: String,
 }
 
@@ -160,7 +163,8 @@ impl Default for Saved {
             history: Vec::new(),
             genperf_program: String::new(),
             genperf_file: String::new(),
-            genperf_prefetch: cfg!(target_os = "linux"),
+            genperf_prefetch: cfg!(any(target_os = "linux", windows)),
+            genperf_priority: false,
             watch_dir: String::new(),
         }
     }
@@ -386,6 +390,15 @@ mod tests {
         // 0 means "pick the profile default", so old files follow less_memory.
         assert_eq!(saved.chat_ctx, 0);
         assert!(!saved.less_memory);
+    }
+
+    #[test]
+    fn old_files_without_genperf_priority_keep_it_off() {
+        // The field arrived after older state files were written; the
+        // serde default keeps them loading with the boost off.
+        let saved: Saved = serde_json::from_str(r#"{"genperf_prefetch":true}"#).unwrap();
+        assert!(!saved.genperf_priority);
+        assert!(saved.genperf_prefetch);
     }
 
     #[test]

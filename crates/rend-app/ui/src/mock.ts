@@ -70,6 +70,7 @@ const state: Snapshot = {
     genperf_program: "",
     genperf_file: "",
     genperf_prefetch: false,
+    genperf_priority: false,
     watch_dir: "",
   },
   machine: { os: "Windows 11", ram_bytes: 8_482_000_000, cores: 4, enforces_limits: true },
@@ -357,7 +358,7 @@ export const mock = {
       case "structural_check":
         return "Rend DRAM GREEN: CM 412.00x; peak 1048576 / limit 1048576 bytes. Method: file-window structural scan." as T;
       case "launch_app":
-        return "Opened darktable.exe. The file wasn't read ahead." as T;
+        return "Opened darktable.exe." as T;
       case "diagnose": {
         // Slow enough that the scanning state shows in previews.
         await new Promise((r) => setTimeout(r, 400));
