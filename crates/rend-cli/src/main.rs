@@ -11,6 +11,8 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
+#[cfg(target_os = "linux")]
+mod linux_cap;
 #[cfg(feature = "tensor-probe")]
 mod tensor_probe;
 #[cfg(feature = "tensor-probe")]
@@ -260,16 +262,42 @@ fn ai_rend(
     let seconds = start.elapsed().as_secs_f64();
     let tokens = result.token_ids.len();
     eprintln!(
-        "Rend engine (experimental): {} tokens in {:.1}s ({:.2} tok/s), KV {} bytes, owner peak {} bytes. \
-         Scalar row-window decode; enforcement composes via `perf-launch --cap-mib`.",
+        "Rend engine (experimental): {} tokens in {:.1}s ({:.2} tok/s), KV resident {} bytes, KV spilled {} bytes ({} entries), owner peak {} bytes, process peak RSS {}. \
+         Scalar row-window decode. KV spill rereads cold fp16 entries and releases their leases. Owner leases are not a physical DRAM ceiling; compose `perf-launch --cap-mib` for a process cap.",
         tokens,
         seconds,
         tokens as f64 / seconds,
         result.kv_bytes,
-        tracker.peak()
+        result.kv_spilled_bytes,
+        result.kv_spilled_entries,
+        tracker.peak(),
+        process_peak_rss_label(),
     );
     Ok(())
 }
+fn process_peak_rss_label() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(bytes) = linux_vmhwm_bytes() {
+            return format!("{bytes} bytes (VmHWM)");
+        }
+    }
+    "unavailable".into()
+}
+
+#[cfg(target_os = "linux")]
+fn linux_vmhwm_bytes() -> Option<u64> {
+    let text = fs::read_to_string("/proc/self/status").ok()?;
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("VmHWM:") else {
+            continue;
+        };
+        let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+        return Some(kb.saturating_mul(1024));
+    }
+    None
+}
+
 fn engine() -> Result<PathBuf, String> {
     if let Ok(path) = env::var("REND_LLAMA_CLI") {
         if Path::new(&path).is_file() {
@@ -436,10 +464,28 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
                 run.exit_code
             ));
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         {
-            let _ = limit_bytes;
-            return Err("--cap-mib enforcement is implemented on Windows Job Objects only; cgroup enforcement is a separate gate".into());
+            let run = linux_cap::run_capped(command, rest, limit_bytes)?;
+            eprintln!(
+                "rend perf-launch: method {}, peak RSS {} bytes, limit {} bytes, elapsed {:.3}s. {}",
+                run.method, run.peak_rss_bytes, limit_bytes, run.elapsed_s, run.note
+            );
+            if run.exit_code == 0 {
+                return Ok(());
+            }
+            return Err(format!(
+                "workload exited {} under the memory cap",
+                run.exit_code
+            ));
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = (command, rest, limit_bytes);
+            return Err(
+                "--cap-mib is implemented with Windows Job Objects and Linux RLIMIT_AS/cgroup memory.max only"
+                    .into(),
+            );
         }
     }
     let status = Command::new(command)
@@ -573,7 +619,7 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n   --cap-mib: Windows Job Object commit cap, or on Linux RLIMIT_AS plus cgroup memory.max when that controller is already delegated\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
 }
 #[cfg(test)]
 mod tests {

@@ -1,11 +1,17 @@
 //! Narrow Qwen2 token-ID forward experiment under owned-buffer leases.
-//! It is not a tokenizer, hard process ceiling, or released decoder.
-use crate::budget::{BudgetTracker, Lease, Material};
+//! Hot fp16 KV is admitted under `Material::Kv`. When the next entry does not
+//! fit, the oldest hot entry is written to the session spill directory and its
+//! lease is dropped; attention rereads those bytes. This is not a hard process
+//! ceiling or a released decoder.
+use crate::budget::{BudgetError, BudgetTracker, Lease, Material};
 use crate::gguf_index::{Index, MetadataScalar};
 use crate::quant_window::{f16_to_f32, f32_to_f16_bits, LeasedVector, WindowModel};
-use std::sync::atomic::AtomicBool;
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct QwenConfig {
     pub embedding: usize,
     pub feed_forward: usize,
@@ -120,7 +126,11 @@ pub struct OnePositionResult<'a> {
 
 pub struct GreedyResult {
     pub token_ids: Vec<usize>,
+    /// Hot fp16 KV still charged to the owner budget.
     pub kv_bytes: usize,
+    /// Cold fp16 KV written to the session spill directory.
+    pub kv_spilled_bytes: u64,
+    pub kv_spilled_entries: u64,
 }
 
 struct QwenSession<'a> {
@@ -129,18 +139,56 @@ struct QwenSession<'a> {
     position: usize,
     budget: &'a BudgetTracker,
     first_q_l2: f32,
+    spill_dir: PathBuf,
+    scratch_key: Vec<u16>,
+    scratch_value: Vec<u16>,
+    scratch_raw: Vec<u8>,
+    /// Covers the reread scratch (decoded K and V plus the file buffer).
+    _scratch_lease: Lease<'a>,
+    spilled_entries: u64,
+    spilled_bytes: u64,
 }
 
 impl<'a> QwenSession<'a> {
     fn new(model: &WindowModel, budget: &'a BudgetTracker) -> Result<Self, String> {
         let config = QwenConfig::from_index(model.index())?;
+        let entry_bytes = config.kv_width().checked_mul(4).ok_or("KV size overflow")?;
+        // One decoded K+V pair plus one raw file buffer, so a cold reread does
+        // not allocate outside the lease.
+        let scratch_bytes = entry_bytes
+            .checked_mul(2)
+            .ok_or("KV scratch size overflow")?;
+        let scratch_lease = budget.try_admit(Material::Kv, scratch_bytes as u64).map_err(|e| {
+            format!(
+                "KV scratch admission rejected: {e:?}. One fp16 K+V entry must stay resident so spilled cache can be reread"
+            )
+        })?;
         let kv = (0..config.layers).map(|_| Vec::new()).collect();
+        static SPILL_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let spill_dir = std::env::temp_dir().join(format!(
+            "rend-kv-{}-{}-{}",
+            std::process::id(),
+            seq,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&spill_dir).map_err(|e| format!("KV spill directory: {e}"))?;
         Ok(Self {
             config,
             kv,
             position: 0,
             budget,
             first_q_l2: 0.0,
+            spill_dir,
+            scratch_key: vec![0; config.kv_width()],
+            scratch_value: vec![0; config.kv_width()],
+            scratch_raw: vec![0; entry_bytes],
+            _scratch_lease: scratch_lease,
+            spilled_entries: 0,
+            spilled_bytes: 0,
         })
     }
 
@@ -168,38 +216,59 @@ impl<'a> QwenSession<'a> {
         if hidden.values.len() != self.config.embedding {
             return Err("token embedding width does not match Qwen metadata".into());
         }
-        for (layer, layer_kv) in self.kv.iter_mut().enumerate() {
-            let result = forward_layer(
-                model,
-                layer,
-                hidden,
-                AttentionContext {
-                    past: layer_kv,
-                    position: self.position,
-                },
-                &self.config,
-                self.budget,
-                cancel,
-                &mut on_subop,
-            )?;
-            if layer == 0 && self.position == 0 {
-                self.first_q_l2 = result.q_l2;
+        let mut kv = std::mem::take(&mut self.kv);
+        for layer in 0..self.config.layers {
+            let stepped = {
+                let (earlier, rest) = kv.split_at_mut(layer);
+                let (current, later) = rest.split_at_mut(1);
+                match forward_layer(
+                    model,
+                    layer,
+                    hidden,
+                    self.position,
+                    self.config,
+                    self.budget,
+                    cancel,
+                    &mut on_subop,
+                    earlier,
+                    &mut current[0],
+                    later,
+                    &self.spill_dir,
+                    &mut self.scratch_key,
+                    &mut self.scratch_value,
+                    &mut self.scratch_raw,
+                    &mut self.spilled_entries,
+                    &mut self.spilled_bytes,
+                ) {
+                    Ok(result) => {
+                        if layer == 0 && self.position == 0 {
+                            self.first_q_l2 = result.q_l2;
+                        }
+                        let FirstLayerResult {
+                            hidden: next_hidden,
+                            key,
+                            value,
+                            q_l2: _,
+                            _kv_lease,
+                        } = result;
+                        current[0].push(LayerKv::hot(key, value, _kv_lease));
+                        Ok(next_hidden)
+                    }
+                    Err(error) => Err(error),
+                }
+            };
+            match stepped {
+                Ok(next_hidden) => {
+                    hidden = next_hidden;
+                    on_layer(layer, &hidden.values);
+                }
+                Err(error) => {
+                    self.kv = kv;
+                    return Err(error);
+                }
             }
-            let FirstLayerResult {
-                hidden: next_hidden,
-                key,
-                value,
-                q_l2: _,
-                _kv_lease,
-            } = result;
-            layer_kv.push(LayerKv {
-                _key: key,
-                _value: value,
-                _lease: _kv_lease,
-            });
-            hidden = next_hidden;
-            on_layer(layer, &hidden.values);
         }
+        self.kv = kv;
         self.position += 1;
         let normalized = normalized(
             model,
@@ -221,8 +290,14 @@ impl<'a> QwenSession<'a> {
         self.kv
             .iter()
             .flat_map(|layer| layer.iter())
-            .map(|entry| (entry._key.len() + entry._value.len()) * 2)
+            .map(LayerKv::resident_bytes)
             .sum()
+    }
+}
+
+impl Drop for QwenSession<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.spill_dir);
     }
 }
 
@@ -235,15 +310,99 @@ fn argmax(logits: &[f32]) -> Result<(usize, f32), String> {
         .ok_or_else(|| "empty output logits".into())
 }
 
-struct LayerKv<'a> {
-    _key: Vec<u16>,
-    _value: Vec<u16>,
-    _lease: Lease<'a>,
+enum KvBody<'a> {
+    Hot {
+        key: Vec<u16>,
+        value: Vec<u16>,
+        /// Dropped when the entry spills or the session ends.
+        _lease: Lease<'a>,
+    },
+    Cold {
+        path: PathBuf,
+        key_len: usize,
+        value_len: usize,
+        bytes: u64,
+    },
 }
 
-struct AttentionContext<'a, 'b> {
-    past: &'b [LayerKv<'a>],
-    position: usize,
+struct LayerKv<'a> {
+    body: KvBody<'a>,
+}
+
+impl<'a> LayerKv<'a> {
+    fn hot(key: Vec<u16>, value: Vec<u16>, lease: Lease<'a>) -> Self {
+        Self {
+            body: KvBody::Hot {
+                key,
+                value,
+                _lease: lease,
+            },
+        }
+    }
+
+    fn lens(&self) -> (usize, usize) {
+        match &self.body {
+            KvBody::Hot { key, value, .. } => (key.len(), value.len()),
+            KvBody::Cold {
+                key_len, value_len, ..
+            } => (*key_len, *value_len),
+        }
+    }
+
+    fn resident_bytes(&self) -> usize {
+        match &self.body {
+            KvBody::Hot { key, value, .. } => (key.len() + value.len()) * 2,
+            KvBody::Cold { .. } => 0,
+        }
+    }
+
+    /// Writes K and V, then drops the lease. A failed write leaves the entry hot.
+    fn spill_to(&mut self, path: PathBuf) -> Result<Option<u64>, String> {
+        let (key_len, value_len, bytes) = match &self.body {
+            KvBody::Hot { key, value, .. } => {
+                write_kv_file(&path, key, value)?;
+                let bytes = ((key.len() + value.len()) * 2) as u64;
+                (key.len(), value.len(), bytes)
+            }
+            KvBody::Cold { .. } => return Ok(None),
+        };
+        self.body = KvBody::Cold {
+            path,
+            key_len,
+            value_len,
+            bytes,
+        };
+        Ok(Some(bytes))
+    }
+
+    fn with_kv<T>(
+        &self,
+        scratch_key: &mut Vec<u16>,
+        scratch_value: &mut Vec<u16>,
+        scratch_raw: &mut [u8],
+        visit: impl FnOnce(&[u16], &[u16]) -> T,
+    ) -> Result<T, String> {
+        match &self.body {
+            KvBody::Hot { key, value, .. } => Ok(visit(key, value)),
+            KvBody::Cold {
+                path,
+                key_len,
+                value_len,
+                bytes,
+            } => {
+                read_kv_file(
+                    path,
+                    *key_len,
+                    *value_len,
+                    *bytes,
+                    scratch_key,
+                    scratch_value,
+                    scratch_raw,
+                )?;
+                Ok(visit(scratch_key, scratch_value))
+            }
+        }
+    }
 }
 
 pub fn first_layer<'a>(
@@ -257,18 +416,32 @@ pub fn first_layer<'a>(
     if hidden.values.len() != config.embedding {
         return Err("token embedding width does not match Qwen metadata".into());
     }
+    let mut current = Vec::new();
+    let mut earlier = [];
+    let mut later = [];
+    let mut scratch_key = Vec::new();
+    let mut scratch_value = Vec::new();
+    let mut scratch_raw = Vec::new();
+    let mut spilled_entries = 0;
+    let mut spilled_bytes = 0;
     forward_layer(
         model,
         0,
         hidden,
-        AttentionContext {
-            past: &[],
-            position: 0,
-        },
-        &config,
+        0,
+        config,
         budget,
         cancel,
         &mut |_, _, _| {},
+        &mut earlier,
+        &mut current,
+        &mut later,
+        Path::new(""),
+        &mut scratch_key,
+        &mut scratch_value,
+        &mut scratch_raw,
+        &mut spilled_entries,
+        &mut spilled_bytes,
     )
 }
 
@@ -422,6 +595,8 @@ pub fn generate_greedy_with(
     Ok(GreedyResult {
         token_ids: generated,
         kv_bytes: session.kv_bytes(),
+        kv_spilled_bytes: session.spilled_bytes,
+        kv_spilled_entries: session.spilled_entries,
     })
 }
 
@@ -430,18 +605,27 @@ fn forward_layer<'a>(
     model: &mut WindowModel,
     layer: usize,
     mut hidden: LeasedVector<'a>,
-    attention_context: AttentionContext<'a, '_>,
-    config: &QwenConfig,
+    position: usize,
+    config: QwenConfig,
     budget: &'a BudgetTracker,
     cancel: &AtomicBool,
     on_subop: &mut impl FnMut(usize, &str, &[f32]),
+    earlier_layers: &mut [Vec<LayerKv<'a>>],
+    current_layer: &mut Vec<LayerKv<'a>>,
+    later_layers: &mut [Vec<LayerKv<'a>>],
+    spill_dir: &Path,
+    scratch_key: &mut Vec<u16>,
+    scratch_value: &mut Vec<u16>,
+    scratch_raw: &mut [u8],
+    spilled_entries: &mut u64,
+    spilled_bytes: &mut u64,
 ) -> Result<FirstLayerResult<'a>, String> {
     let prefix = format!("blk.{layer}");
     let attention_input = normalized(
         model,
         &format!("{prefix}.attn_norm.weight"),
         &hidden.values,
-        config,
+        &config,
         budget,
         cancel,
     )?;
@@ -466,7 +650,7 @@ fn forward_layer<'a>(
     apply_rope(
         &mut q.values,
         config.head_dim,
-        attention_context.position,
+        position,
         config.rope_freq_base,
     )?;
     // Trace names match llama.cpp: Qcur/Kcur are post-RoPE.
@@ -492,28 +676,39 @@ fn forward_layer<'a>(
     apply_rope(
         &mut k.values,
         config.head_dim,
-        attention_context.position,
+        position,
         config.rope_freq_base,
     )?;
     on_subop(layer, "Kcur", &k.values);
 
     // KV cache entries are stored f16 like the pinned engine defaults.
     let kv_bytes = config.kv_width().checked_mul(4).ok_or("KV size overflow")?;
-    let kv_lease = budget
-        .try_admit(Material::Kv, kv_bytes as u64)
-        .map_err(|e| format!("KV admission rejected: {e:?}"))?;
+    let kv_lease = admit_kv_or_spill(
+        budget,
+        kv_bytes as u64,
+        layer,
+        earlier_layers,
+        current_layer,
+        later_layers,
+        spill_dir,
+        spilled_entries,
+        spilled_bytes,
+    )?;
     let key: Vec<u16> = k.values.iter().map(|&v| f32_to_f16_bits(v)).collect();
     let value: Vec<u16> = v.values.iter().map(|&v| f32_to_f16_bits(v)).collect();
     drop(k);
     drop(v);
     let attention_values = attention(
         &q.values,
-        attention_context.past,
+        current_layer,
         &key,
         &value,
-        config,
+        &config,
         budget,
         cancel,
+        scratch_key,
+        scratch_value,
+        scratch_raw,
     )?;
     drop(q);
     let attention_output = model.matvec(
@@ -533,7 +728,7 @@ fn forward_layer<'a>(
         model,
         &format!("{prefix}.ffn_norm.weight"),
         &hidden.values,
-        config,
+        &config,
         budget,
         cancel,
     )?;
@@ -658,10 +853,154 @@ fn vec_dot_f16(x: &[u16], y: &[u16]) -> Result<f32, String> {
     Ok(sumf)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn admit_kv_or_spill<'a>(
+    budget: &'a BudgetTracker,
+    bytes: u64,
+    current_index: usize,
+    earlier: &mut [Vec<LayerKv<'a>>],
+    current: &mut Vec<LayerKv<'a>>,
+    later: &mut [Vec<LayerKv<'a>>],
+    spill_dir: &Path,
+    spilled_entries: &mut u64,
+    spilled_bytes: &mut u64,
+) -> Result<Lease<'a>, String> {
+    loop {
+        match budget.try_admit(Material::Kv, bytes) {
+            Ok(lease) => return Ok(lease),
+            Err(BudgetError::Exceeded {
+                requested,
+                available,
+            }) => match spill_oldest(current_index, earlier, current, later, spill_dir)? {
+                Some(freed) => {
+                    *spilled_entries += 1;
+                    *spilled_bytes += freed;
+                }
+                None => {
+                    return Err(format!(
+                        "KV admission rejected: requested {requested} bytes, available {available}; spilled {spilled_entries} entries ({spilled_bytes} bytes) and no hot KV remains"
+                    ));
+                }
+            },
+            Err(error) => return Err(format!("KV admission rejected: {error:?}")),
+        }
+    }
+}
+
+fn spill_oldest<'a>(
+    current_index: usize,
+    earlier: &mut [Vec<LayerKv<'a>>],
+    current: &mut Vec<LayerKv<'a>>,
+    later: &mut [Vec<LayerKv<'a>>],
+    spill_dir: &Path,
+) -> Result<Option<u64>, String> {
+    let mut max_pos = current.len();
+    for layer in earlier.iter().chain(later.iter()) {
+        max_pos = max_pos.max(layer.len());
+    }
+    for pos in 0..max_pos {
+        for (offset, layer) in earlier.iter_mut().enumerate() {
+            if let Some(freed) = spill_at(layer, pos, spill_dir, offset)? {
+                return Ok(Some(freed));
+            }
+        }
+        if let Some(freed) = spill_at(current, pos, spill_dir, current_index)? {
+            return Ok(Some(freed));
+        }
+        for (offset, layer) in later.iter_mut().enumerate() {
+            if let Some(freed) = spill_at(layer, pos, spill_dir, current_index + 1 + offset)? {
+                return Ok(Some(freed));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn spill_at(
+    layer: &mut [LayerKv<'_>],
+    pos: usize,
+    spill_dir: &Path,
+    layer_index: usize,
+) -> Result<Option<u64>, String> {
+    let Some(entry) = layer.get_mut(pos) else {
+        return Ok(None);
+    };
+    if !matches!(entry.body, KvBody::Hot { .. }) {
+        return Ok(None);
+    }
+    if spill_dir.as_os_str().is_empty() {
+        return Err("KV spill directory is not configured".into());
+    }
+    entry.spill_to(spill_dir.join(format!("l{layer_index}-p{pos}.bin")))
+}
+
+fn write_kv_file(path: &Path, key: &[u16], value: &[u16]) -> Result<(), String> {
+    let mut file = File::create_new(path).map_err(|e| format!("KV spill create failed: {e}"))?;
+    let write_result = (|| -> std::io::Result<()> {
+        for lane in key.iter().chain(value) {
+            file.write_all(&lane.to_le_bytes())?;
+        }
+        file.flush()
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(path);
+        return Err(format!("KV spill write failed: {error}"));
+    }
+    Ok(())
+}
+
+fn read_kv_file(
+    path: &Path,
+    key_len: usize,
+    value_len: usize,
+    bytes: u64,
+    scratch_key: &mut Vec<u16>,
+    scratch_value: &mut Vec<u16>,
+    scratch_raw: &mut [u8],
+) -> Result<(), String> {
+    let expected = key_len
+        .checked_add(value_len)
+        .and_then(|lanes| lanes.checked_mul(2))
+        .ok_or("spilled KV size overflow")?;
+    if bytes != expected as u64 {
+        return Err("spilled KV byte count does not match its lengths".into());
+    }
+    if scratch_raw.len() < expected {
+        return Err("KV reread scratch is smaller than the spilled entry".into());
+    }
+    let mut file = File::open(path).map_err(|e| format!("KV spill open failed: {e}"))?;
+    file.read_exact(&mut scratch_raw[..expected])
+        .map_err(|e| format!("KV spill reread failed: {e}"))?;
+    let mut extra = [0_u8; 1];
+    match file.read(&mut extra) {
+        Ok(0) => {}
+        Ok(_) => return Err("spilled KV file is longer than its recorded length".into()),
+        Err(error) => return Err(format!("KV spill reread failed: {error}")),
+    }
+    scratch_key.clear();
+    scratch_value.clear();
+    let (key_chunks, key_rest) = scratch_raw[..key_len * 2].as_chunks::<2>();
+    let (value_chunks, value_rest) = scratch_raw[key_len * 2..expected].as_chunks::<2>();
+    if !key_rest.is_empty() || !value_rest.is_empty() {
+        return Err("spilled KV length is not a whole number of fp16 lanes".into());
+    }
+    for chunk in key_chunks {
+        scratch_key.push(u16::from_le_bytes(*chunk));
+    }
+    for chunk in value_chunks {
+        scratch_value.push(u16::from_le_bytes(*chunk));
+    }
+    if scratch_key.len() != key_len || scratch_value.len() != value_len {
+        return Err("spilled KV decoded width mismatch".into());
+    }
+    Ok(())
+}
+
 // Mirrors the pinned engine's flash-attention chunk for f16 KV: Q is rounded
 // to f16, scores use vec_dot_f16, the softmax is online (running max with
 // rescale), and the V accumulator is stored in f16 via vec_mad_f16/scale_f16
 // semantics (one fused f32 multiply-add rounded back to f16 per element).
+#[allow(clippy::too_many_arguments)]
 fn attention<'a>(
     query: &[f32],
     past: &[LayerKv<'a>],
@@ -670,6 +1009,9 @@ fn attention<'a>(
     config: &QwenConfig,
     budget: &'a BudgetTracker,
     cancel: &AtomicBool,
+    scratch_key: &mut Vec<u16>,
+    scratch_value: &mut Vec<u16>,
+    scratch_raw: &mut [u8],
 ) -> Result<LeasedVector<'a>, String> {
     if query.len() != config.embedding
         || key.len() != config.kv_width()
@@ -677,10 +1019,10 @@ fn attention<'a>(
     {
         return Err("attention projection width mismatch".into());
     }
-    if past
-        .iter()
-        .any(|entry| entry._key.len() != key.len() || entry._value.len() != value.len())
-    {
+    if past.iter().any(|entry| {
+        let (key_len, value_len) = entry.lens();
+        key_len != key.len() || value_len != value.len()
+    }) {
         return Err("cached KV width mismatch".into());
     }
     let mut output = LeasedVector::zeros(budget, Material::Activations, config.embedding)?;
@@ -726,7 +1068,12 @@ fn attention<'a>(
             Ok(())
         };
         for entry in past {
-            visit(&entry._key, &entry._value)?;
+            entry.with_kv(
+                scratch_key,
+                scratch_value,
+                scratch_raw,
+                |past_key, past_value| visit(past_key, past_value),
+            )??;
         }
         visit(key, value)?;
         if !sum_exp.is_finite() || sum_exp <= 0.0 {
@@ -896,12 +1243,15 @@ mod tests {
             eos_token_id: None,
         };
         let tracker = BudgetTracker::new(crate::budget::MemoryPlane::Dram, 1024).unwrap();
-        let past = [LayerKv {
-            _key: vec![f32_to_f16_bits(1.0), f32_to_f16_bits(0.0)],
-            _value: vec![f32_to_f16_bits(2.0), f32_to_f16_bits(4.0)],
-            _lease: tracker.try_admit(Material::Kv, 8).unwrap(),
-        }];
+        let past = [LayerKv::hot(
+            vec![f32_to_f16_bits(1.0), f32_to_f16_bits(0.0)],
+            vec![f32_to_f16_bits(2.0), f32_to_f16_bits(4.0)],
+            tracker.try_admit(Material::Kv, 8).unwrap(),
+        )];
         let cancel = AtomicBool::new(false);
+        let mut scratch_key = Vec::new();
+        let mut scratch_value = Vec::new();
+        let mut scratch_raw = Vec::new();
         let output = attention(
             &[1.0, 0.0, 0.0, 1.0],
             &past,
@@ -910,6 +1260,9 @@ mod tests {
             &config,
             &tracker,
             &cancel,
+            &mut scratch_key,
+            &mut scratch_value,
+            &mut scratch_raw,
         )
         .unwrap();
         let favored = (1.0_f32 / 2.0_f32.sqrt()).exp();
@@ -952,22 +1305,25 @@ mod tests {
             eos_token_id: None,
         };
         let tracker = BudgetTracker::new(crate::budget::MemoryPlane::Dram, 1024).unwrap();
-        let past = [LayerKv {
-            _key: vec![
+        let past = [LayerKv::hot(
+            vec![
                 f32_to_f16_bits(-1.0),
                 f32_to_f16_bits(-1.0),
                 f32_to_f16_bits(-1.0),
                 f32_to_f16_bits(-1.0),
             ],
-            _value: vec![
+            vec![
                 f32_to_f16_bits(1.001),
                 f32_to_f16_bits(2.0),
                 f32_to_f16_bits(3.0),
                 f32_to_f16_bits(4.0),
             ],
-            _lease: tracker.try_admit(Material::Kv, 16).unwrap(),
-        }];
+            tracker.try_admit(Material::Kv, 16).unwrap(),
+        )];
         let cancel = AtomicBool::new(false);
+        let mut scratch_key = Vec::new();
+        let mut scratch_value = Vec::new();
+        let mut scratch_raw = Vec::new();
         let output = attention(
             &[10.0, 0.0, 0.0, 0.0],
             &past,
@@ -986,11 +1342,200 @@ mod tests {
             &config,
             &tracker,
             &cancel,
+            &mut scratch_key,
+            &mut scratch_value,
+            &mut scratch_raw,
         )
         .unwrap();
         // Current token dominates (score 10 vs negative), so output ~ fp16 path.
         for value in &output.values {
             assert!((*value - 9.0).abs() < 0.05);
         }
+    }
+
+    fn attention_bits(past: &[LayerKv<'_>], tracker: &BudgetTracker) -> Vec<u32> {
+        let config = QwenConfig {
+            embedding: 2,
+            feed_forward: 2,
+            heads: 1,
+            kv_heads: 1,
+            head_dim: 2,
+            layers: 1,
+            context: 4,
+            rms_epsilon: 1e-6,
+            rope_freq_base: 1_000_000.0,
+            eos_token_id: None,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut scratch_key = Vec::new();
+        let mut scratch_value = Vec::new();
+        let mut scratch_raw = vec![0_u8; 32];
+        attention(
+            &[1.0, 0.0],
+            past,
+            &[f32_to_f16_bits(0.0), f32_to_f16_bits(1.0)],
+            &[f32_to_f16_bits(6.0), f32_to_f16_bits(8.0)],
+            &config,
+            tracker,
+            &cancel,
+            &mut scratch_key,
+            &mut scratch_value,
+            &mut scratch_raw,
+        )
+        .unwrap()
+        .values
+        .iter()
+        .map(|value| value.to_bits())
+        .collect()
+    }
+
+    #[test]
+    fn spilled_kv_reread_matches_hot_attention() {
+        let tracker = BudgetTracker::new(crate::budget::MemoryPlane::Dram, 256).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "rend-kv-reread-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut past = vec![
+            LayerKv::hot(
+                vec![f32_to_f16_bits(1.0), f32_to_f16_bits(0.0)],
+                vec![f32_to_f16_bits(2.0), f32_to_f16_bits(4.0)],
+                tracker.try_admit(Material::Kv, 8).unwrap(),
+            ),
+            LayerKv::hot(
+                vec![f32_to_f16_bits(0.5), f32_to_f16_bits(-1.0)],
+                vec![f32_to_f16_bits(3.0), f32_to_f16_bits(5.0)],
+                tracker.try_admit(Material::Kv, 8).unwrap(),
+            ),
+        ];
+        let hot = attention_bits(&past, &tracker);
+        assert_eq!(past[0].spill_to(dir.join("l0-p0.bin")).unwrap(), Some(8));
+        assert_eq!(past[1].spill_to(dir.join("l0-p1.bin")).unwrap(), Some(8));
+        assert_eq!(past[0].resident_bytes(), 0);
+        assert_eq!(tracker.by_material(Material::Kv), 0);
+        assert_eq!(attention_bits(&past, &tracker), hot);
+
+        std::fs::write(dir.join("short.bin"), [1_u8, 2, 3]).unwrap();
+        past[0] = LayerKv {
+            body: KvBody::Cold {
+                path: dir.join("short.bin"),
+                key_len: 2,
+                value_len: 2,
+                bytes: 8,
+            },
+        };
+        let mut scratch_key = Vec::new();
+        let mut scratch_value = Vec::new();
+        let mut scratch_raw = vec![0_u8; 8];
+        let error = past[0]
+            .with_kv(
+                &mut scratch_key,
+                &mut scratch_value,
+                &mut scratch_raw,
+                |_, _| (),
+            )
+            .unwrap_err();
+        assert!(error.contains("reread"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn admission_spills_oldest_hot_kv_and_rejects_when_none_remain() {
+        let budget = BudgetTracker::new(crate::budget::MemoryPlane::Dram, 16).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "rend-kv-admit-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut current = vec![
+            LayerKv::hot(
+                vec![1, 0],
+                vec![2, 4],
+                budget.try_admit(Material::Kv, 8).unwrap(),
+            ),
+            LayerKv::hot(
+                vec![3, 0],
+                vec![4, 5],
+                budget.try_admit(Material::Kv, 8).unwrap(),
+            ),
+        ];
+        let mut earlier: [Vec<LayerKv<'_>>; 0] = [];
+        let mut later: [Vec<LayerKv<'_>>; 0] = [];
+        let mut spilled_entries = 0_u64;
+        let mut spilled_bytes = 0_u64;
+        let lease = admit_kv_or_spill(
+            &budget,
+            8,
+            0,
+            &mut earlier,
+            &mut current,
+            &mut later,
+            &dir,
+            &mut spilled_entries,
+            &mut spilled_bytes,
+        )
+        .unwrap();
+        assert_eq!(
+            (spilled_entries, spilled_bytes, budget.current()),
+            (1, 8, 16)
+        );
+        assert_eq!(current[0].resident_bytes(), 0);
+        assert!(matches!(current[0].body, KvBody::Cold { .. }));
+        assert!(matches!(current[1].body, KvBody::Hot { .. }));
+        drop(lease);
+
+        let error = match admit_kv_or_spill(
+            &budget,
+            24,
+            0,
+            &mut earlier,
+            &mut current,
+            &mut later,
+            &dir,
+            &mut spilled_entries,
+            &mut spilled_bytes,
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("expected KV admission to reject after the hot set was spilled"),
+        };
+        assert!(error.contains("no hot KV remains"), "{error}");
+        assert_eq!(budget.current(), 0);
+        assert!(matches!(current[1].body, KvBody::Cold { .. }));
+        let mut scratch_key = Vec::new();
+        let mut scratch_value = Vec::new();
+        let mut scratch_raw = vec![0_u8; 8];
+        current[0]
+            .with_kv(
+                &mut scratch_key,
+                &mut scratch_value,
+                &mut scratch_raw,
+                |key, value| {
+                    assert_eq!((key, value), (&[1, 0][..], &[2, 4][..]));
+                },
+            )
+            .unwrap();
+
+        let blocker = dir.join("not-a-directory");
+        std::fs::write(&blocker, b"x").unwrap();
+        let mut kept = LayerKv::hot(
+            vec![9, 9],
+            vec![8, 8],
+            budget.try_admit(Material::Kv, 8).unwrap(),
+        );
+        assert!(kept.spill_to(blocker.join("child.bin")).is_err());
+        assert!(matches!(kept.body, KvBody::Hot { .. }));
+        assert_eq!(budget.current(), 8);
+        drop(kept);
+        assert_eq!(budget.current(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
