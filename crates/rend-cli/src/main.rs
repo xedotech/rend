@@ -610,16 +610,17 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
         }
         Some("import") => {
             let file = args.get(1).ok_or("provide license file path")?;
-            license::import_unverified(Path::new(file), &license_path())
+            license::import_envelope(Path::new(file), &license_path())
                 .map_err(|e| e.to_string())?;
-            println!("Imported. UNVERIFIED: issuer key and signature validation required before paid use.");
+            println!("Stored the license file. Import alone does not grant entitlement.");
+            println!("{}", license::status(&license_path()));
             Ok(())
         }
         _ => Err("usage: rend license status|import PATH".into()),
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n   --cap-mib: Windows Job Object commit cap, or on Linux RLIMIT_AS plus cgroup memory.max when that controller is already delegated\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n   --cap-mib: Windows Job Object commit cap, or on Linux RLIMIT_AS plus cgroup memory.max when that controller is already delegated\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n   status checks a provisioned 32-byte Ed25519 issuer key (REND_LICENSE_TRUST or issuer.pub) and an optional local revocation list\n product-smoke");
 }
 #[cfg(test)]
 mod tests {

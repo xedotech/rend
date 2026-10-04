@@ -102,7 +102,7 @@ Prior art: PagedAttention, FlexGen, ZeRO-Infinity and FluxMoE overlap materially
 | 7 | Silent Boost daemon, independent A/B, settings OFF by default | Linux preview and verified no reliable VM gain; Windows missing |
 | 8 | Dual Proof VRAM SKIP; device allocation/offload and live soak later | Correct UNSUPPORTED stub only |
 | 9 | Linux GGUF AppImage/deb and Windows zip with artifact guards | Windows debug and release-profile preview zips built/extracted/hash-checked; release GUI and packaged chat ran on build PC, on-demand engine passed isolated data-profile setup; clean-host installs and Linux packages absent |
-| 10 | Product smoke, all docs, honest competitor scorecard, payer/demo materials | Full Windows workspace/source smoke and external-engine preview chat pass; SCF-controlled model workflow and buyer proof remain blocked |
+| 10 | Product smoke, all docs, honest competitor scorecard, payer/demo materials | Full Windows workspace/source smoke and external-engine preview chat pass; SCF-controlled model workflow and buyer proof remain blocked. Local Ed25519 license verification is tested ([license verification](LICENSE_VERIFICATION.md)); customer trust-anchor provisioning and approved terms are not |
 | 11 | Live GPU soak when actual GPU exists | No GPU evidence |
 | 12 | Rack/local multi-job admission after workstation parity | Not implemented |
 

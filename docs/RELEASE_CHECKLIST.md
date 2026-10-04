@@ -32,7 +32,7 @@ The normative target is the [founder's original prompt](FOUNDER_MASTER_PROMPT.md
 - [ ] True SCF-integrated decode and matched local AI A/B; WAI from useful work.
 - [ ] MoE live decode, real 3B/7B comfort and memory peak verified.
 - [ ] GenPerf and independent Boost IO gains repeated on target PCs; ffmpeg NO GAIN published.
-- [ ] Signed offline license validation and release terms approved.
+- [ ] Signed offline license validation and release terms approved. Local Ed25519 verification, expiry, and an offline revocation list are implemented and unit-tested ([license verification](LICENSE_VERIFICATION.md)). No customer issuer key is provisioned, release terms are not approved, and a verified file does not unlock paid behavior.
 - [ ] GGUF AppImage/deb and Windows zip built, inspected, installed and exercised.
 - [ ] GPU offload soaked on real hardware before any VRAM GREEN.
 - [ ] macOS core/CLI/GUI compiled and tested on Intel and Apple Silicon; signed/notarized clean-host package and truthful Metal states.

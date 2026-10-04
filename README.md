@@ -22,7 +22,7 @@ On Windows, Settings can fetch a pinned llama.cpp CPU engine on demand; the GUI'
 
 `proof capacity` without `--input` returns UNSUPPORTED. With a file it reports `CM = scanned file bytes / peak Rend-owned window bytes`, labeled *file-window structural scan*. The process RSS, OS page cache, throughput, simultaneous useful jobs and true model fit remain unmeasured. WAI is null until a workload supplies work units, elapsed time and concurrency. VRAM is UNSUPPORTED, exit 0. Expert directory Proof measures a structural hot set, not live MoE decode.
 
-`FEATURES=gguf` package builds fail closed until the in-process backend is real. Windows debug and release-profile **preview** zips have been built and locally exercised; Linux packages and clean-host release validation remain open. The Windows engine is verified and fetched on demand, not bundled. License import stores an envelope but is **unverified** and confers no paid entitlement. Review [RELEASE_CHECKLIST](docs/RELEASE_CHECKLIST.md) before any external distribution.
+`FEATURES=gguf` package builds fail closed until the in-process backend is real. Windows debug and release-profile **preview** zips have been built and locally exercised; Linux packages and clean-host release validation remain open. The Windows engine is verified and fetched on demand, not bundled. License import stores an envelope. Entitlement is granted only when a provisioned Ed25519 issuer public key verifies it and the local expiry and revocation checks pass; that is still not approved release terms or a paid unlock. See [license verification](docs/LICENSE_VERIFICATION.md). Review [RELEASE_CHECKLIST](docs/RELEASE_CHECKLIST.md) before any external distribution.
 
 ## Source layout
 

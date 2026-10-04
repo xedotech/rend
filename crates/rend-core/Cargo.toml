@@ -5,6 +5,9 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+ed25519-dalek = { version = "2.1.1", default-features = false, features = ["std", "alloc", "zeroize"] }
+
 [features]
 default = []
 gguf = []
