@@ -71,7 +71,7 @@ fn main() {
     let t0 = Instant::now();
     let mut acc = 0u64;
     for chunk in bytes.as_chunks::<64>().0 {
-        acc = acc.wrapping_add(u64::from_le_bytes(chunk[..8]));
+        acc = acc.wrapping_add(u64::from_le_bytes(*chunk.first_chunk().unwrap()));
     }
     println!("mapped u64-touch: {:?} acc={acc}", t0.elapsed());
 
