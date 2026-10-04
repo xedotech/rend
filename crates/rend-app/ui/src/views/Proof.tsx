@@ -103,7 +103,7 @@ function Detail({ record, index }: { record: ProofRecord; index: number }) {
           <Stack parts={[{ value: record.weights, tone: "m1" }, { value: record.activations, tone: "m2" }, { value: record.kv, tone: "m3" }, { value: untracked(record), tone: "hatch" }]} />
           <dl className="grid grid-cols-[170px_minmax(0,1fr)] border-t border-line text-[13px]">
             {[
-              ["Rend's count", `${bytes(record.owner_peak ?? 0)} · model ${bytes(record.weights)} · working ${bytes(record.activations)} · conversation ${bytes(record.kv)}`, null],
+              ["Rend's count", `${bytes(record.owner_peak ?? 0)} · model ${record.weights === 0 ? "from disk" : bytes(record.weights)} · working ${bytes(record.activations)} · conversation ${bytes(record.kv)}`, null],
               ["Not tracked by Rend", record.enforced ? `${bytes(untracked(record))} · runtime, code and buffers` : "Not measured on this system", "hatch"],
               ["Answer", `“The capital of France is” → ${record.answer.trim()}`, null],
               ["Time", `${seconds(record.seconds)} · ${record.tokens} tokens`, null],

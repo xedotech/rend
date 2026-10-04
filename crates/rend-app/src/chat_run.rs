@@ -419,8 +419,38 @@ pub fn last_error_line(log: &str) -> String {
             lower.contains("error") || lower.contains("failed") || lower.contains("unknown")
         })
         .or(lines.last())
-        .map(|line| line.to_string())
+        .map(|line| plain_log_line(line))
         .unwrap_or_else(|| "no details were printed".into())
+}
+
+/// Strips llama.cpp's log prefixes so a person reads the message, not the
+/// machinery: `0.00.701.737 E llama_completion: error: unable to create
+/// context` becomes `unable to create context`.
+pub fn plain_log_line(line: &str) -> String {
+    let mut rest = line.trim();
+    // Timestamp ("0.00.701.737") followed by a one-letter level ("E").
+    if let Some((stamp, after)) = rest.split_once(' ') {
+        if !stamp.is_empty() && stamp.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            rest = after.trim_start();
+            if let Some((level, after)) = rest.split_once(' ') {
+                if level.len() == 1 && level.chars().all(|c| c.is_ascii_uppercase()) {
+                    rest = after.trim_start();
+                }
+            }
+        }
+    }
+    // The emitting function ("llama_completion:"), then "error:".
+    if let Some((source, after)) = rest.split_once(": ") {
+        if !source.is_empty()
+            && source
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            rest = after;
+        }
+    }
+    rest = rest.strip_prefix("error: ").unwrap_or(rest);
+    rest.to_string()
 }
 
 /// Performance numbers llama.cpp prints to stderr as it exits, on its
@@ -585,6 +615,15 @@ mod tests {
         assert!(last_error_line(log).contains("unknown model architecture"));
         assert_eq!(last_error_line("\n\n"), "no details were printed");
         assert_eq!(last_error_line("one\ntwo"), "two");
+        assert_eq!(
+            plain_log_line("0.00.701.737 E llama_completion: error: unable to create context"),
+            "unable to create context"
+        );
+        assert_eq!(plain_log_line("main: exiting"), "exiting");
+        assert_eq!(
+            plain_log_line("unable to load model"),
+            "unable to load model"
+        );
     }
 
     #[test]

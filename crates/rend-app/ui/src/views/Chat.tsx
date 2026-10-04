@@ -203,7 +203,10 @@ function MemoryPanel({ overlay }: { overlay?: boolean }) {
           <Stack parts={[{ value: shown.weights, tone: "m1" }, { value: shown.activations, tone: "m2" }, { value: shown.kv, tone: "m3" }]} />
           <dl className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-2.5 text-[12.5px]">
             <dt className="flex items-center gap-2 text-text-2"><Swatch tone="m1" />Model parts</dt>
-            <dd className="text-right font-mono text-[12px]">{bytes(shown.weights)}</dd>
+            {/* With the model memory-mapped, its parts are read from the file, not copied into Rend's memory. */}
+            <dd className="text-right font-mono text-[12px]" title={shown.weights === 0 ? "Read straight from the model file; the OS can drop those pages when memory is tight." : undefined}>
+              {shown.weights === 0 ? "from disk" : bytes(shown.weights)}
+            </dd>
             <dt className="flex items-center gap-2 text-text-2"><Swatch tone="m2" />Working memory</dt>
             <dd className="text-right font-mono text-[12px]">{bytes(shown.activations)}</dd>
             <dt className="flex items-center gap-2 text-text-2"><Swatch tone="m3" />Conversation</dt>

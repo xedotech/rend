@@ -281,7 +281,7 @@ fn external_capped_run(
                     && !l.starts_with("rend")
                     && (l.to_lowercase().contains("error") || l.contains("unable to"))
             })
-            .map(str::to_owned)
+            .map(crate::chat_run::plain_log_line)
             .unwrap_or_else(|| "the memory limit stopped it".into());
     }
     result
