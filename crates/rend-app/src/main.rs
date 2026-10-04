@@ -7,6 +7,8 @@ mod commands;
 #[cfg(windows)]
 mod engine_download;
 mod format;
+#[cfg(windows)]
+mod job;
 mod library;
 mod model_download;
 mod proof_run;

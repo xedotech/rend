@@ -341,8 +341,10 @@ fn from_wide(w: &[WCHAR]) -> String {
 }
 
 fn utf16_bytes(buf: &[u8]) -> Vec<u16> {
-    buf.chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+    buf.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
         .collect()
 }
 

@@ -23,7 +23,8 @@ pub enum EngineChoice {
     /// Rend's own experimental decoder, inside the app.
     #[default]
     Rend,
-    /// A llama.cpp executable whose memory Rend does not manage.
+    /// A llama.cpp executable whose memory Rend measures, and can limit on
+    /// Windows through a Job Object (`engine_limit_mib`).
     External,
 }
 
@@ -112,6 +113,13 @@ pub struct Saved {
     pub temperature: f32,
     /// External engine profile: `laptop-8g` (true) or `double-capacity`.
     pub less_memory: bool,
+    /// llama.cpp context window in tokens. 0 picks the profile default at
+    /// send time (2,048 under `less_memory`, 4,096 otherwise); a saved value
+    /// overrides that default.
+    pub chat_ctx: u32,
+    /// llama.cpp memory cap in MiB, enforced by a Windows Job Object.
+    /// 0 — the default and old files' value — only measures the peak.
+    pub engine_limit_mib: u32,
     pub chat_limit_mib: u32,
     pub proof_limit_mib: u32,
     pub panel_open: bool,
@@ -139,6 +147,8 @@ impl Default for Saved {
             answer_tokens: 128,
             temperature: 0.7,
             less_memory: true,
+            chat_ctx: 0,
+            engine_limit_mib: 0,
             chat_limit_mib: 16,
             proof_limit_mib: 16,
             panel_open: true,
@@ -368,6 +378,22 @@ mod tests {
         saved.repair();
         assert_eq!(saved.sessions[0].id, 1);
         assert_eq!(saved.next_id, 2);
+    }
+
+    #[test]
+    fn old_files_without_chat_ctx_keep_the_automatic_default() {
+        let saved: Saved = serde_json::from_str(r#"{"less_memory":false}"#).unwrap();
+        // 0 means "pick the profile default", so old files follow less_memory.
+        assert_eq!(saved.chat_ctx, 0);
+        assert!(!saved.less_memory);
+    }
+
+    #[test]
+    fn old_files_without_engine_limit_measure_only() {
+        // 0 means the job measures the engine's peak without limiting it.
+        let saved: Saved = serde_json::from_str(r#"{"engine":"external"}"#).unwrap();
+        assert_eq!(saved.engine_limit_mib, 0);
+        assert_eq!(saved.engine, EngineChoice::External);
     }
 
     #[test]

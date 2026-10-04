@@ -137,7 +137,11 @@ function MemoryPanel({ overlay }: { overlay?: boolean }) {
         <span>{snap.saved.engine === "rend" ? "Rend's count" : ""}</span>
       </div>
       {snap.saved.engine === "external" ? (
-        <p className="text-[13px] leading-relaxed text-text-2">llama.cpp runs as a separate program. Rend doesn't manage or measure its memory, so there's nothing to show here.</p>
+        <p className="text-[13px] leading-relaxed text-text-2">
+          {snap.platform === "windows"
+            ? "llama.cpp runs as a separate program. Rend doesn't limit its memory but does measure it — the peak appears under each finished answer."
+            : "llama.cpp runs as a separate program. Rend doesn't manage or measure its memory, so there's nothing to show here."}
+        </p>
       ) : !shown ? (
         <p className="text-[13px] leading-relaxed text-text-2">Ask something to see how much memory the answer holds, and in which parts.</p>
       ) : (
@@ -269,7 +273,11 @@ export function ChatView() {
           <div className="mx-auto w-full max-w-[720px] px-8 pb-5 pt-2">
             <Composer placeholder="Ask a follow-up" />
             <div className="mt-2 text-center text-[11.5px] text-text-3">
-              {snap.saved.engine === "rend" ? "Answers each question on its own · a few seconds per token" : "llama.cpp · memory not managed by Rend"}
+              {snap.saved.engine === "rend"
+                ? "Answers each question on its own · a few seconds per token"
+                : snap.platform === "windows"
+                  ? "llama.cpp · memory measured, not limited by Rend"
+                  : "llama.cpp · memory not limited by Rend"}
             </div>
           </div>
         </div>

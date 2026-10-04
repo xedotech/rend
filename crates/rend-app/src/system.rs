@@ -214,6 +214,124 @@ pub fn documents_dir() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join("Documents"))
 }
 
+// ---------- watching a child process's memory (Windows) ----------
+//
+// Same guarded, std-only FFI style as rend-core's diagnose/windows.rs: any
+// failure returns None and the caller simply reports a little less.
+
+#[cfg(windows)]
+mod child_mem {
+    #![allow(non_snake_case, non_camel_case_types, clippy::upper_case_acronyms)]
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    type BOOL = i32;
+    type DWORD = u32;
+    type HANDLE = *mut core::ffi::c_void;
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: DWORD = 0x1000;
+    /// Lets the handle notice the process exiting, not just read its counters.
+    const SYNCHRONIZE: DWORD = 0x0010_0000;
+    const WAIT_TIMEOUT: DWORD = 0x102;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCounters {
+        cb: DWORD,
+        page_faults: DWORD,
+        peak_working: usize,
+        working: usize,
+        quota_peak_paged: usize,
+        quota_paged: usize,
+        quota_peak_nonpaged: usize,
+        quota_nonpaged: usize,
+        pagefile: usize,
+        peak_pagefile: usize,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: DWORD, inherit: BOOL, pid: DWORD) -> HANDLE;
+        fn K32GetProcessMemoryInfo(
+            process: HANDLE,
+            counters: *mut ProcessMemoryCounters,
+            size: DWORD,
+        ) -> BOOL;
+        fn WaitForSingleObject(handle: HANDLE, ms: DWORD) -> DWORD;
+        fn CloseHandle(handle: HANDLE) -> BOOL;
+    }
+
+    /// Closes a real handle on drop; invalid handles pass through unharmed.
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != (-1isize) as HANDLE {
+                // SAFETY: the handle came from OpenProcess and is closed once.
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    fn open(pid: u32, access: DWORD) -> Option<HandleGuard> {
+        // SAFETY: asks only for the given rights on the process id.
+        let handle = unsafe { OpenProcess(access, 0, pid) };
+        if handle.is_null() || handle == (-1isize) as HANDLE {
+            None
+        } else {
+            Some(HandleGuard(handle))
+        }
+    }
+
+    /// One read of the process memory counters: (current working set,
+    /// kernel-tracked peak working set) in bytes.
+    fn memory_snapshot(process: HANDLE) -> Option<(u64, u64)> {
+        let mut counters = ProcessMemoryCounters {
+            cb: std::mem::size_of::<ProcessMemoryCounters>() as DWORD,
+            ..Default::default()
+        };
+        // SAFETY: `counters` is a correctly sized, writable
+        // PROCESS_MEMORY_COUNTERS and `process` is a live query handle.
+        let ok = unsafe { K32GetProcessMemoryInfo(process, &mut counters, counters.cb) };
+        (ok != 0).then_some((counters.working as u64, counters.peak_working as u64))
+    }
+
+    /// (current working set, kernel-tracked peak working set) of `pid` in
+    /// bytes, or None when the process cannot be opened — usually because it
+    /// already exited and no handle to it remains.
+    pub fn process_memory_snapshot(pid: u32) -> Option<(u64, u64)> {
+        let guard = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        memory_snapshot(guard.0)
+    }
+
+    /// Samples the child's memory about every 100 ms until it exits, keeping
+    /// the highest figure seen in `peak`. The handle asks for SYNCHRONIZE so
+    /// the wait below doubles as the poll cadence and the exit check, and the
+    /// sample taken as the process signals already carries the kernel's final
+    /// peak working set — the periodic reads of the live working set are the
+    /// backup in case that last read fails.
+    pub fn watch_peak_memory(pid: u32, peak: &AtomicU64) {
+        let Some(guard) = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE) else {
+            return;
+        };
+        loop {
+            // SAFETY: waits up to 100 ms on our own process handle, which
+            // holds the SYNCHRONIZE right the wait requires.
+            let wait = unsafe { WaitForSingleObject(guard.0, 100) };
+            if let Some((working, kernel_peak)) = memory_snapshot(guard.0) {
+                peak.fetch_max(working.max(kernel_peak), Ordering::Relaxed);
+            }
+            if wait != WAIT_TIMEOUT {
+                // Signaled means the child exited; anything else is a
+                // failure — either way the watch is over.
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use child_mem::{process_memory_snapshot, watch_peak_memory};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +341,29 @@ mod tests {
         let machine = Machine::detect();
         assert!(machine.cores >= 1);
         assert!(!machine.os.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_process_reports_a_peak() {
+        let (working, peak) = process_memory_snapshot(std::process::id()).unwrap();
+        assert!(working > 0 && peak >= working);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_finished_child_still_reports_its_peak() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        // `cmd /c exit` ends at once; the Child handle keeps the process
+        // object openable so the watch still reads the final kernel peak.
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let _ = child.wait();
+        let peak = AtomicU64::new(0);
+        watch_peak_memory(pid, &peak);
+        assert!(peak.load(Ordering::Relaxed) > 0);
     }
 }

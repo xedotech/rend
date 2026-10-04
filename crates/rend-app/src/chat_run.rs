@@ -1,6 +1,7 @@
 //! Runs one chat answer in the background, with either Rend's own engine
 //! (inside the app, counted by a budget tracker) or an external llama.cpp
-//! executable (a separate process whose memory Rend does not manage).
+//! executable (a separate process whose memory Rend measures through a
+//! Windows Job Object, optionally with a hard limit).
 
 use crate::format::bytes;
 use crate::store::Role;
@@ -10,6 +11,8 @@ use rend_core::{gguf_bpe::GgufBpe, quant_window, qwen_window};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+#[cfg(windows)]
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -169,6 +172,9 @@ pub struct ExternalRequest {
     pub temperature: f32,
     pub context: u32,
     pub batch: u32,
+    /// llama.cpp memory cap in MiB. 0 — the default — only measures the
+    /// engine's peak. Enforced by a Windows Job Object; unused elsewhere.
+    pub engine_limit_mib: u32,
 }
 
 /// Starts the external llama.cpp engine as a separate process.
@@ -195,9 +201,47 @@ pub fn start_external(request: ExternalRequest) -> Result<ChatRun, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     system::hide_console(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("The external engine couldn't start: {e}"))?;
+    // On Windows the engine runs inside a Job Object so the kernel records
+    // its exact peak memory — and, when a limit is set, refuses it more. The
+    // engine is spawned suspended, joins the job, then resumes. Any failure
+    // just runs it plainly: the job is an enhancement, never a blocker.
+    #[cfg(windows)]
+    let mut job = crate::job::EngineJob::new(request.engine_limit_mib);
+    #[cfg(windows)]
+    if job.is_some() {
+        crate::job::spawn_suspended(&mut command);
+    }
+    let spawned = command.spawn();
+    #[cfg(windows)]
+    let spawned = spawned.or_else(|first| {
+        if job.is_some() {
+            // A suspended spawn failing is no reason to fail the answer:
+            // drop the job and try once more as a normal process.
+            job = None;
+            system::hide_console(&mut command);
+            command.spawn()
+        } else {
+            Err(first)
+        }
+    });
+    let mut child = spawned.map_err(|e| format!("The external engine couldn't start: {e}"))?;
+    #[cfg(windows)]
+    let job = match job {
+        Some(job) => match job.attach(&mut child) {
+            crate::job::Attach::Jobbed => Some(job),
+            crate::job::Attach::Plain => None,
+            crate::job::Attach::Dead => {
+                // The suspended child could not even be resumed and was
+                // killed; spawn a normal one rather than fail the answer.
+                system::hide_console(&mut command);
+                child = command
+                    .spawn()
+                    .map_err(|e| format!("The external engine couldn't start: {e}"))?;
+                None
+            }
+        },
+        None => None,
+    };
     let mut output = child
         .stdout
         .take()
@@ -224,12 +268,34 @@ pub fn start_external(request: ExternalRequest) -> Result<ChatRun, String> {
             }
         });
     }
+    // The cap the OS actually enforces — 0 unless a job attached with a
+    // limit, so the meta line and the failure wording never claim a cap
+    // that is not there (including on non-Windows, where jobs don't exist).
+    #[cfg(windows)]
+    let limit_mib = job.as_ref().map(|job| job.limit_mib()).unwrap_or(0);
+    #[cfg(not(windows))]
+    let limit_mib = 0_u32;
     let child = Arc::new(Mutex::new(child));
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
+    // Windows keeps a running peak working set per process. A watch thread
+    // samples it until the engine exits as the fallback for the Job Object's
+    // own exact accounting — either way the reported memory is measured by
+    // the OS, not estimated by Rend.
+    #[cfg(windows)]
+    let pid = child.lock().map(|engine| engine.id()).unwrap_or(0);
+    #[cfg(windows)]
+    let peak = {
+        let peak = Arc::new(AtomicU64::new(0));
+        let watching = peak.clone();
+        thread::spawn(move || system::watch_peak_memory(pid, &watching));
+        peak
+    };
     {
         let child = child.clone();
         let stop = stop.clone();
+        #[cfg(windows)]
+        let peak = peak.clone();
         thread::spawn(move || {
             let started = Instant::now();
             let mut chunk = [0_u8; 256];
@@ -252,19 +318,44 @@ pub fn start_external(request: ExternalRequest) -> Result<ChatRun, String> {
                 .lock()
                 .map_err(|e| e.to_string())
                 .and_then(|mut process| process.wait().map_err(|e| e.to_string()));
-            // Let the log reader drain the last lines before reporting.
+            // Let the log reader and the memory watch finish before reporting.
             thread::sleep(Duration::from_millis(50));
+            // The job's accounting outlives the process, so its exact peak is
+            // readable now; it is preferred over the sampled working set.
+            #[cfg(windows)]
+            let job_peak = job.as_ref().and_then(|job| job.peak_memory());
+            let log_text = log.lock().map(|t| t.clone()).unwrap_or_default();
             let event = if stop.load(Ordering::Relaxed) {
                 ChatEvent::Failed("Answer stopped.".into())
             } else {
                 match status {
-                    Ok(status) if status.success() => ChatEvent::Finished(format!(
-                        "{} · memory not managed by Rend",
-                        duration(started.elapsed())
-                    )),
-                    Ok(status) => ChatEvent::Failed(format!(
-                        "The external engine stopped with an error ({status}): {}",
-                        last_error_line(&log.lock().map(|t| t.clone()).unwrap_or_default())
+                    Ok(status) if status.success() => {
+                        // The watch holds a process handle, so the peak is
+                        // still readable here — ask once more in case the
+                        // last sample predates the exit.
+                        #[cfg(windows)]
+                        let peak = {
+                            let sampled = peak.load(Ordering::Relaxed).max(
+                                system::process_memory_snapshot(pid)
+                                    .map(|(_, kernel_peak)| kernel_peak)
+                                    .unwrap_or(0),
+                            );
+                            job_peak.or((sampled > 0).then_some(sampled))
+                        };
+                        #[cfg(not(windows))]
+                        let peak: Option<u64> = None;
+                        let stats = perf_stats(&log_text);
+                        ChatEvent::Finished(external_meta(
+                            &stats,
+                            started.elapsed(),
+                            peak,
+                            limit_mib,
+                        ))
+                    }
+                    Ok(status) => ChatEvent::Failed(external_stop_reason(
+                        &status.to_string(),
+                        &last_error_line(&log_text),
+                        limit_mib,
                     )),
                     Err(error) => ChatEvent::Failed(format!("The external engine failed: {error}")),
                 }
@@ -302,6 +393,119 @@ pub fn last_error_line(log: &str) -> String {
         .unwrap_or_else(|| "no details were printed".into())
 }
 
+/// Performance numbers llama.cpp prints to stderr as it exits, on its
+/// `common_perf_print:` lines (older engines call them `llama_print_timings:`
+/// or `llama_perf_*_print:`). Every field is optional: a run that fails or is
+/// stopped early may print none of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PerfStats {
+    /// Tokens llama.cpp read in the prompt.
+    pub prompt_tokens: Option<usize>,
+    /// Tokens llama.cpp wrote (the "runs" of the eval line).
+    pub eval_tokens: Option<usize>,
+    /// Milliseconds per written token.
+    pub eval_ms_per_tok: Option<f64>,
+    /// Answer speed in tokens per second.
+    pub eval_tps: Option<f64>,
+    /// Prompt reading speed in tokens per second.
+    pub prompt_tps: Option<f64>,
+    /// Model load time in milliseconds.
+    pub load_ms: Option<f64>,
+    /// Whole run, load and prompt included, in milliseconds.
+    pub total_ms: Option<f64>,
+}
+
+/// All the unsigned numbers in `text`, in order. The spacing inside a
+/// timings line varies between engine builds; the order does not.
+fn numbers(text: &str) -> Vec<f64> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter_map(|part| part.parse::<f64>().ok())
+        .collect()
+}
+
+/// Reads llama.cpp's own timings out of the captured stderr. Tolerant:
+/// labels it doesn't know are skipped, and a line cut short simply leaves
+/// the fields it would have set empty.
+pub fn perf_stats(log: &str) -> PerfStats {
+    let mut stats = PerfStats::default();
+    for line in log.lines() {
+        let rest = [
+            "perf_print:",
+            "print_timings:",
+            "perf_context_print:",
+            "perf_eval_print:",
+            "perf_load_print:",
+        ]
+        .iter()
+        .find_map(|needle| line.split(needle).nth(1));
+        let Some((label, values)) = rest.and_then(|rest| rest.split_once('=')) else {
+            continue;
+        };
+        let values = numbers(values);
+        match label.trim() {
+            "prompt eval time" => {
+                stats.prompt_tokens = values.get(1).map(|v| *v as usize);
+                stats.prompt_tps = values.get(3).copied();
+            }
+            "eval time" => {
+                stats.eval_tokens = values.get(1).map(|v| *v as usize);
+                stats.eval_ms_per_tok = values.get(2).copied();
+                stats.eval_tps = values.get(3).copied();
+            }
+            "load time" => stats.load_ms = values.first().copied(),
+            "total time" => stats.total_ms = values.first().copied(),
+            _ => {}
+        }
+    }
+    stats
+}
+
+/// The quiet line under a finished llama.cpp answer. Numbers come from the
+/// engine's own perf lines and, on Windows, the Job Object's peak committed
+/// memory for the whole process — measured by the kernel, and only called a
+/// limit when a Job Object with a cap actually held the engine. Missing
+/// pieces are left out rather than invented; "(llama.cpp)" keeps the
+/// numbers attributed to the engine that produced them.
+fn external_meta(
+    stats: &PerfStats,
+    elapsed: Duration,
+    peak: Option<u64>,
+    limit_mib: u32,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(tokens) = stats.eval_tokens {
+        parts.push(format!("{tokens} tokens"));
+    }
+    parts.push(duration(elapsed));
+    if let Some(tps) = stats.eval_tps {
+        parts.push(format!("{tps:.1} tok/s"));
+    }
+    match (peak, limit_mib) {
+        (Some(peak), 0) => parts.push(format!("peak {} (measured, not limited)", bytes(peak))),
+        (Some(peak), limit) => parts.push(format!("peak {} of {limit} MiB limit", bytes(peak))),
+        (None, 0) => {}
+        // The peak never arrived but the cap was enforced: report the limit.
+        (None, limit) => parts.push(format!("{limit} MiB limit")),
+    }
+    if parts.len() == 1 {
+        // The engine printed no timings and no peak was readable: only
+        // Rend's own wall clock is known.
+        return format!("{} · measured by llama.cpp", parts[0]);
+    }
+    format!("{} (llama.cpp)", parts.join(" · "))
+}
+
+/// The failure line when llama.cpp exits on its own. Under a Job Object
+/// memory cap an allocation simply fails, and the engine's own last line
+/// often will not say that was why — so the wording admits it may have been.
+fn external_stop_reason(status: &str, detail: &str, limit_mib: u32) -> String {
+    if limit_mib > 0 {
+        format!("llama.cpp stopped (it may have hit the {limit_mib} MiB limit): {detail}")
+    } else {
+        format!("The external engine stopped with an error ({status}): {detail}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,9 +535,152 @@ mod tests {
             temperature: 0.0,
             context: 512,
             batch: 32,
+            engine_limit_mib: 0,
         })
         .err()
         .unwrap();
         assert!(error.contains("couldn't start"));
+    }
+
+    /// A real stderr capture from llama.cpp b11160 on Windows.
+    const PERF_LOG: &str = "\
+0.02.863.044 I common_perf_print: prompt eval time =     116.29 ms /     9 tokens (   12.92 ms per token,    77.39 tokens per second)
+0.02.863.066 I common_perf_print:        eval time =     346.15 ms /     9 runs   (   38.46 ms per token,    26.00 tokens per second)
+0.02.863.021 I common_perf_print:        load time =    1281.37 ms
+0.02.863.088 I common_perf_print:       total time =     472.58 ms /    18 tokens
+";
+
+    #[test]
+    fn perf_lines_become_numbers() {
+        let stats = perf_stats(PERF_LOG);
+        assert_eq!(stats.prompt_tokens, Some(9));
+        assert_eq!(stats.eval_tokens, Some(9));
+        assert_eq!(stats.eval_ms_per_tok, Some(38.46));
+        assert_eq!(stats.eval_tps, Some(26.0));
+        assert_eq!(stats.prompt_tps, Some(77.39));
+        assert_eq!(stats.load_ms, Some(1281.37));
+        assert_eq!(stats.total_ms, Some(472.58));
+    }
+
+    #[test]
+    fn missing_perf_lines_leave_every_field_empty() {
+        let stats = perf_stats("main: build a prompt\nllama_model_load: done\n");
+        assert_eq!(stats, PerfStats::default());
+        assert_eq!(perf_stats(""), PerfStats::default());
+    }
+
+    #[test]
+    fn a_log_with_an_error_still_yields_what_is_present() {
+        let log = "llama_model_load: error loading model: unknown architecture\n\
+                   0.02.863.066 I common_perf_print:        eval time =     346.15 ms /     9 runs   (   38.46 ms per token,    26.00 tokens per second)\n";
+        let stats = perf_stats(log);
+        assert_eq!(stats.eval_tokens, Some(9));
+        assert_eq!(stats.eval_tps, Some(26.0));
+        assert_eq!(stats.prompt_tokens, None);
+        assert_eq!(stats.load_ms, None);
+    }
+
+    #[test]
+    fn older_timing_labels_parse_too() {
+        let stats = perf_stats(
+            "llama_print_timings:        eval time =     100.00 ms /     5 runs   (   20.00 ms per token,    50.00 tokens per second)\n",
+        );
+        assert_eq!(stats.eval_tokens, Some(5));
+        assert_eq!(stats.eval_tps, Some(50.0));
+    }
+
+    #[test]
+    fn the_finished_line_reports_measured_numbers() {
+        // No limit: the peak is reported as measured, not limited.
+        let stats = perf_stats(PERF_LOG);
+        let meta = external_meta(&stats, Duration::from_millis(500), Some(432_041_824), 0);
+        assert_eq!(
+            meta,
+            "9 tokens · 0.5 s · 26.0 tok/s · peak 412 MiB (measured, not limited) (llama.cpp)"
+        );
+        // A limit: the same peak is shown against the cap.
+        let meta = external_meta(&stats, Duration::from_millis(500), Some(432_041_824), 1024);
+        assert_eq!(
+            meta,
+            "9 tokens · 0.5 s · 26.0 tok/s · peak 412 MiB of 1024 MiB limit (llama.cpp)"
+        );
+    }
+
+    #[test]
+    fn the_finished_line_never_invents_numbers() {
+        // No timings and no peak: only Rend's wall clock is reported.
+        let meta = external_meta(&PerfStats::default(), Duration::from_millis(500), None, 0);
+        assert_eq!(meta, "0.5 s · measured by llama.cpp");
+        // A measured peak still shows when the engine printed no timings.
+        let meta = external_meta(
+            &PerfStats::default(),
+            Duration::from_millis(500),
+            Some(432_041_824),
+            0,
+        );
+        assert_eq!(
+            meta,
+            "0.5 s · peak 412 MiB (measured, not limited) (llama.cpp)"
+        );
+        // Off Windows there is no peak segment and no limit either.
+        let stats = perf_stats(PERF_LOG);
+        let meta = external_meta(&stats, Duration::from_millis(500), None, 0);
+        assert_eq!(meta, "9 tokens · 0.5 s · 26.0 tok/s (llama.cpp)");
+        // A limit was enforced but no peak arrived: the cap still reports.
+        let stats = perf_stats(PERF_LOG);
+        let meta = external_meta(&stats, Duration::from_millis(500), None, 1024);
+        assert_eq!(
+            meta,
+            "9 tokens · 0.5 s · 26.0 tok/s · 1024 MiB limit (llama.cpp)"
+        );
+        let meta = external_meta(&PerfStats::default(), Duration::from_millis(500), None, 512);
+        assert_eq!(meta, "0.5 s · 512 MiB limit (llama.cpp)");
+    }
+
+    /// End to end on Windows: a real process is spawned suspended, joined to
+    /// the Job Object, resumed, and reported on. whoami.exe rejects the
+    /// llama.cpp flags and exits nonzero, which also exercises the honest
+    /// "may have hit the limit" wording while a cap is enforced.
+    #[cfg(windows)]
+    #[test]
+    fn an_external_process_runs_under_the_job() {
+        let run = start_external(ExternalRequest {
+            engine: PathBuf::from(r"C:\Windows\System32\whoami.exe"),
+            model: "m.gguf".into(),
+            prompt: "hi".into(),
+            max_tokens: 1,
+            temperature: 0.0,
+            context: 512,
+            batch: 32,
+            engine_limit_mib: 1024,
+        })
+        .unwrap();
+        let terminal = run
+            .rx
+            .iter()
+            .take(64)
+            .find(|event| matches!(event, ChatEvent::Finished(_) | ChatEvent::Failed(_)));
+        match terminal {
+            Some(ChatEvent::Finished(meta)) | Some(ChatEvent::Failed(meta)) => {
+                assert!(meta.contains("1024 MiB limit"), "{meta}")
+            }
+            _ => panic!("the engine run ended without a report"),
+        }
+    }
+
+    #[test]
+    fn a_stopped_engine_admits_the_limit() {
+        // No limit: the same plain error line as always.
+        let plain = external_stop_reason("exit code: 1", "out of memory", 0);
+        assert_eq!(
+            plain,
+            "The external engine stopped with an error (exit code: 1): out of memory"
+        );
+        // With a cap the wording admits the limit may be why.
+        let capped = external_stop_reason("exit code: 1", "failed to allocate", 768);
+        assert_eq!(
+            capped,
+            "llama.cpp stopped (it may have hit the 768 MiB limit): failed to allocate"
+        );
     }
 }

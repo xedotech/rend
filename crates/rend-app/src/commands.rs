@@ -37,6 +37,8 @@ pub struct SettingsPatch {
     answer_tokens: Option<u32>,
     temperature: Option<f32>,
     less_memory: Option<bool>,
+    chat_ctx: Option<u32>,
+    engine_limit_mib: Option<u32>,
     chat_limit_mib: Option<u32>,
     proof_limit_mib: Option<u32>,
     panel_open: Option<bool>,
@@ -70,6 +72,13 @@ pub fn update_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Repl
     }
     if let Some(v) = patch.less_memory {
         s.less_memory = v;
+    }
+    if let Some(v) = patch.chat_ctx {
+        s.chat_ctx = v.clamp(256, 32_768);
+    }
+    if let Some(v) = patch.engine_limit_mib {
+        // 0 switches the job back to measure-only; caps top out at 128 GiB.
+        s.engine_limit_mib = v.min(131_072);
     }
     if let Some(v) = patch.chat_limit_mib {
         s.chat_limit_mib = v.clamp(4, 4096);
@@ -219,10 +228,18 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, text: String) -> Reply<S
             let engine = library::external_engine(&inner.saved.external_engine).ok_or(
                 "No external engine is set up. Install one in Settings, or switch to the Rend engine.",
             )?;
-            let (context, batch, keep) = if inner.saved.less_memory {
-                (512, 32, 4)
+            // A chosen window overrides the profile default (2,048 under
+            // `less_memory`, 4,096 otherwise); batch and keep stay tied to
+            // the profile.
+            let context = match inner.saved.chat_ctx {
+                0 if inner.saved.less_memory => 2048,
+                0 => 4096,
+                chosen => chosen,
+            };
+            let (batch, keep) = if inner.saved.less_memory {
+                (32, 4)
             } else {
-                (1024, 64, 8)
+                (64, 8)
             };
             let earlier: Vec<&Turn> = inner.saved.sessions[index]
                 .turns
@@ -253,6 +270,7 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, text: String) -> Reply<S
                 temperature: inner.saved.temperature,
                 context,
                 batch,
+                engine_limit_mib: inner.saved.engine_limit_mib,
             })?
         }
     };
@@ -314,7 +332,16 @@ fn forward_chat(app: AppHandle, run: ChatRun, session: u64) {
                         },
                     );
                 }
-                Ok(ChatEvent::Token) => tokens += 1,
+                Ok(ChatEvent::Token) => {
+                    // Only the Rend engine's Token is a real token; llama.cpp
+                    // emits it per read chunk, so its count would be fiction.
+                    // The external engine's true count arrives in the perf
+                    // line at the end. The event itself still drives the
+                    // streaming indicator.
+                    if run.tracker.is_some() {
+                        tokens += 1;
+                    }
+                }
                 Ok(ChatEvent::Text(chunk)) => {
                     text.push_str(&chunk);
                     let _ = app.emit(

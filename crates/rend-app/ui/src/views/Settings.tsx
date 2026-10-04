@@ -74,6 +74,32 @@ export function SettingsView() {
                 <Row title="llama.cpp memory" help="A shorter context uses less memory.">
                   <Seg label="llama.cpp memory" value={s.less_memory} options={[[true, "Less memory"], [false, "Balanced"]]} onChange={(less_memory) => patch({ less_memory })} />
                 </Row>
+                <Row title="Chat memory window" help="llama.cpp only. How much of the conversation it can see at once — bigger remembers more history and uses more RAM.">
+                  <Seg
+                    mono
+                    label="Chat memory window"
+                    value={s.chat_ctx || (s.less_memory ? 2048 : 4096)}
+                    options={[[2048, "2,048"], [4096, "4,096"], [8192, "8,192"], [16384, "16,384"]]}
+                    onChange={(chat_ctx) => patch({ chat_ctx })}
+                  />
+                </Row>
+                <Row
+                  title="llama.cpp memory limit"
+                  help={
+                    snap.platform === "windows"
+                      ? "External engine only, in MiB. Off by default — its peak memory is measured and shown after each answer either way. A limit makes Windows refuse the engine more than this."
+                      : "Windows only, and only for the external engine. The measured peak still shows after each answer."
+                  }
+                >
+                  <Seg
+                    mono
+                    label="llama.cpp memory limit"
+                    value={s.engine_limit_mib}
+                    options={[[0, "Off"], [512, "512"], [1024, "1,024"], [2048, "2,048"], [4096, "4,096"], [8192, "8,192"]]}
+                    onChange={(engine_limit_mib) => patch({ engine_limit_mib })}
+                    disabled={snap.platform !== "windows"}
+                  />
+                </Row>
               </>
             )}
             {section === "engines" && (
@@ -83,7 +109,11 @@ export function SettingsView() {
                 </Row>
                 <Row
                   title="llama.cpp"
-                  help={snap.engine.external ? `${fileName(snap.engine.external)} · faster · its memory isn't managed by Rend` : "Faster external engine. Its memory isn't managed by Rend."}
+                  help={
+                    snap.engine.external
+                      ? `${fileName(snap.engine.external)} · faster · ${snap.platform === "windows" ? "its peak memory is measured; a limit is optional and off" : "its memory isn't limited by Rend"}`
+                      : `Faster external engine. ${snap.platform === "windows" ? "Rend measures its peak memory; limiting it is optional and off." : "Its memory isn't limited by Rend."}`
+                  }
                 >
                   {snap.running.engine_install ? (
                     <>

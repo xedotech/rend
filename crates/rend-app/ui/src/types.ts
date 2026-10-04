@@ -49,6 +49,8 @@ export interface Saved {
   answer_tokens: number;
   temperature: number;
   less_memory: boolean;
+  chat_ctx: number;
+  engine_limit_mib: number;
   chat_limit_mib: number;
   proof_limit_mib: number;
   panel_open: boolean;

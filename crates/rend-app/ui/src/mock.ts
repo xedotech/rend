@@ -44,6 +44,8 @@ const state: Snapshot = {
     answer_tokens: 128,
     temperature: 0.7,
     less_memory: true,
+    chat_ctx: 0,
+    engine_limit_mib: 0,
     chat_limit_mib: 16,
     proof_limit_mib: 16,
     panel_open: true,
@@ -58,7 +60,7 @@ const state: Snapshot = {
             { role: "user", text: "Name three planets in our solar system.", meta: "", failed: false },
             { role: "rend_engine", text: "The three planets in our solar system are Mercury, Venus, and Earth.", meta: "15 tokens · 38.8 s · held at most 1.2 MiB", failed: false },
             { role: "user", text: "Name three planets in our solar system.", meta: "", failed: false },
-            { role: "external", text: "The three planets in our solar system are Mercury, Venus, and Earth.", meta: "4.3 s · memory not managed by Rend", failed: false },
+            { role: "external", text: "The three planets in our solar system are Mercury, Venus, and Earth.", meta: "9 tokens · 0.5 s · 26.0 tok/s · peak 412 MiB (llama.cpp)", failed: false },
           ] },
         ],
     active: fresh ? 0 : 1,
@@ -279,7 +281,15 @@ function streamAnswer(session: number, answer: string) {
         if (i >= words.length) {
           clearInterval(text);
           const s = state.saved.sessions.find((x) => x.id === session);
-          s?.turns.push({ role: state.saved.engine === "rend" ? "rend_engine" : "external", text: answer, meta: `${words.length} tokens · ${words.length + 3} s · held at most 1.2 MiB`, failed: false });
+          const external = state.saved.engine !== "rend";
+          s?.turns.push({
+            role: external ? "external" : "rend_engine",
+            text: answer,
+            meta: external
+              ? `${words.length} tokens · ${(words.length / 26).toFixed(1)} s · 26.0 tok/s · peak 412 MiB (llama.cpp)`
+              : `${words.length} tokens · ${words.length + 3} s · held at most 1.2 MiB`,
+            failed: false,
+          });
           state.running.chat_session = null;
           emit("chat", { type: "done", session } satisfies ChatPush);
           emit("state", null);
