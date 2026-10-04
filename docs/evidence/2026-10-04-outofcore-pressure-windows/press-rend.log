@@ -1,0 +1,5 @@
+note: experimental Rend engine is greedy-only; ignoring --temp
+<think>
+Okay, the user wants an explanation of why the sky is blue in
+Rend engine (experimental): 16 tokens in 60.8s (0.26 tok/s), prompt 19 tokens in 28.0s (0.68 tok/s), decode 15 tokens in 32.9s (0.46 tok/s), KV 5013504 bytes, owner peak 5655208 bytes. AVX2/mmap row-parallel decode (scalar fallback); enforcement composes via `perf-launch --cap-mib`.
+rend-stats tokens=16 seconds=60.833 prompt_s=27.969 decode_s=32.864 decode_toks=0.46 owner_peak=5655208 limit=134217728 weights=0 kv=5013504 activations=641704
