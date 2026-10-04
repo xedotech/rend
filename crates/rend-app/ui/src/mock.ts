@@ -2,7 +2,7 @@
 // The numbers come from the 2026-10-03 run in docs/evidence; they are
 // examples for previewing the UI, never shown inside the real app.
 
-import type { ChatPush, Library, ProofRecord, Snapshot } from "./types";
+import type { ChatPush, Diagnosis, Library, ProofRecord, Snapshot } from "./types";
 
 type Handler = (payload: unknown) => void;
 const handlers = new Map<string, Set<Handler>>();
@@ -106,6 +106,162 @@ const library: Library = {
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
+// An illustrative old laptop: spinning C: drive, 8 GB, power saver on
+// battery. Numbers stand in for a real scan so the This PC view can be
+// previewed; they're not measurements, like the rest of this mock.
+const mockDiagnosis: Diagnosis = {
+  schema: 1,
+  when_unix: now() - 3,
+  duration_ms: 614,
+  platform: "windows",
+  supported: true,
+  os: { name: "Windows 11", build: 22631, arch: "x86_64" },
+  cpu: {
+    name: "Intel(R) Core(TM) i5-7200U CPU @ 2.50GHz",
+    logical: 4,
+    physical: 2,
+    features: { sse4_2: true, avx: true, avx2: true, avx512f: false, fma: true },
+    base_mhz: 2500,
+    max_mhz_now: 800,
+    load_pct: 34,
+  },
+  memory: {
+    total_bytes: 8_589_934_592,
+    available_bytes: 3_046_400_000,
+    load_pct: 63,
+    commit_bytes: 9_800_000_000,
+    commit_limit_bytes: 16_600_000_000,
+    pagefiles: ["C:\\pagefile.sys"],
+  },
+  volumes: [
+    {
+      drive: "C:",
+      kind: "fixed",
+      filesystem: "NTFS",
+      media: "hdd",
+      bus: "sata",
+      model: "WDC WD10JPVX-08JC3T5",
+      total_bytes: 499_289_948_160,
+      free_bytes: 40_000_000_000,
+      system_drive: true,
+    },
+    {
+      drive: "D:",
+      kind: "removable",
+      filesystem: "exFAT",
+      media: "ssd",
+      bus: "usb",
+      model: "SanDisk Ultra",
+      total_bytes: 31_000_000_000,
+      free_bytes: 18_000_000_000,
+      system_drive: false,
+    },
+  ],
+  gpus: [
+    {
+      name: "Intel(R) HD Graphics 620",
+      driver: "27.20.100.9664",
+      driver_date: "4/19/2021",
+      vendor: "intel",
+      dedicated_bytes: null,
+    },
+  ],
+  power: { on_battery: true, battery_pct: 34, scheme: "power_saver", scheme_name: "Power saver" },
+  runtime: { webview2: true, elevated: false },
+  startup: { total: 17, enabled: 12, names: ["OneDrive", "Teams", "Spotify", "Steam", "Adobe Updater", "Skype", "Discord", "Epic Games Launcher"] },
+  current: {
+    cpu_pct: 34,
+    processes: 118,
+    top_cpu: [
+      { name: "chrome.exe", cpu_pct: 12.4 },
+      { name: "Rend.exe", cpu_pct: 6.1 },
+      { name: "OneDrive.exe", cpu_pct: 3.2 },
+    ],
+    top_memory: [
+      { name: "chrome.exe", bytes: 1_450_000_000 },
+      { name: "MsMpEng.exe", bytes: 420_000_000 },
+      { name: "explorer.exe", bytes: 180_000_000 },
+    ],
+    uptime_hours: 384,
+  },
+  findings: [
+    {
+      id: "system_drive_is_hdd",
+      severity: "limit",
+      title: "The main disk is a spinning hard drive",
+      detail: "C: · WDC WD10JPVX-08JC3T5 · sata",
+      next: "No setting fixes this; a SATA SSD is the single biggest upgrade for this PC.",
+    },
+    {
+      id: "ram_8gb_class",
+      severity: "check",
+      title: "8 GB leaves little room once a browser and an app are open",
+      detail: "Several heavy programs at once will push memory to the disk.",
+      next: "Close programs you're not using. If this PC allows it, adding memory helps everything at once.",
+    },
+    {
+      id: "cpu_speed_capped",
+      severity: "check",
+      title: "The processor is running near 800 MHz of 2500 MHz — heat or power saving",
+      detail: "The measured top speed is far under the rated base clock.",
+      next: "If it stays low while plugged in and cool, check the power mode.",
+    },
+    {
+      id: "power_saver_scheme",
+      severity: "check",
+      title: "Windows is in Power saver — performance is deliberately capped",
+      detail: "The active power plan trades speed for battery.",
+      next: "Switch to Balanced in Settings → System → Power & battery when you need full speed.",
+    },
+    {
+      id: "disk_space_low",
+      severity: "check",
+      title: "Drive C: is nearly full",
+      detail: "40 GB free of 465 GB.",
+      next: "Windows and apps need spare room; freeing space prevents stalls.",
+    },
+    {
+      id: "startup_crowded",
+      severity: "check",
+      title: "12 apps start with Windows",
+      detail: "Including OneDrive, Teams, Spotify.",
+      next: "Turning off the ones you don't need shortens start-up (Settings → Apps → Startup).",
+    },
+    {
+      id: "on_battery",
+      severity: "note",
+      title: "Running on battery with 34% left",
+      detail: "Many laptops slow down on battery.",
+      next: "Plug in for full speed.",
+    },
+    {
+      id: "gpu_driver_old",
+      severity: "note",
+      title: "Graphics driver from 2021",
+      detail: "Intel(R) HD Graphics 620 · driver 27.20.100.9664",
+      next: "A driver update from the PC maker or the chip vendor can fix glitches.",
+    },
+    {
+      id: "gpu_no_dedicated",
+      severity: "note",
+      title: "No dedicated GPU memory — games and Rend's AI run on the CPU/integrated graphics",
+      detail: "Graphics shares ordinary memory with everything else.",
+      next: "Normal for thin laptops; it limits heavy 3D and AI work.",
+    },
+    {
+      id: "uptime_long",
+      severity: "note",
+      title: "This PC has been on for 16 days",
+      detail: "Pending updates and leftover processes accumulate.",
+      next: "A restart often clears odd slowness.",
+    },
+  ],
+  notes: [
+    "Temperatures are not readable without admin or vendor tools on Windows; the CPU speed reading is the only throttle signal.",
+    "Rend is not running as administrator — some sensors stay hidden.",
+  ],
+};
+
 function streamAnswer(session: number, answer: string) {
   let read = 0;
   const total = 16;
@@ -192,6 +348,13 @@ export const mock = {
         return "Rend DRAM GREEN: CM 412.00x; peak 1048576 / limit 1048576 bytes. Method: file-window structural scan." as T;
       case "launch_app":
         return "Opened darktable.exe. The file wasn't read ahead." as T;
+      case "diagnose": {
+        // Slow enough that the scanning state shows in previews.
+        await new Promise((r) => setTimeout(r, 400));
+        return clone(mockDiagnosis) as T;
+      }
+      case "save_diagnosis":
+        return `Saved to ${args.path}` as T;
       case "run_proof": {
         state.running.proof = true;
         const stages = ["Fingerprinting the model file…", `Answering a short prompt inside a ${s.proof_limit_mib} MiB limit…`];

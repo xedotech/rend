@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { call, on } from "./api";
-import type { ChatPush, Memory, Progress, ProofPush, Snapshot, View } from "./types";
+import type { ChatPush, Diagnosis, Memory, Progress, ProofPush, Snapshot, View } from "./types";
 
 export interface Stream {
   session: number;
@@ -27,6 +27,9 @@ interface UI {
   toasts: Toast[];
   palette: boolean;
   draft: string;
+  /** The last This PC scan; kept here so it survives view switches. */
+  diagnosis: Diagnosis | null;
+  scanning: boolean;
   setView: (view: View) => void;
   setPalette: (open: boolean) => void;
   setDraft: (draft: string) => void;
@@ -34,6 +37,8 @@ interface UI {
   refresh: () => Promise<void>;
   /** Calls a command that returns a fresh snapshot; errors become toasts. */
   act: (command: string, args?: Record<string, unknown>) => Promise<boolean>;
+  /** Runs the read-only This PC scan; errors become toasts. */
+  scanPC: () => Promise<void>;
 }
 
 export const useUI = create<UI>((set, get) => ({
@@ -47,6 +52,8 @@ export const useUI = create<UI>((set, get) => ({
   toasts: [],
   palette: false,
   draft: "",
+  diagnosis: null,
+  scanning: false,
   setView: (view) => set({ view, palette: false }),
   setPalette: (palette) => set({ palette }),
   setDraft: (draft) => set({ draft }),
@@ -67,6 +74,18 @@ export const useUI = create<UI>((set, get) => ({
     } catch (error) {
       get().toast(String(error), "error");
       return false;
+    }
+  },
+  scanPC: async () => {
+    if (get().scanning) return;
+    set({ scanning: true });
+    try {
+      const diagnosis = await call<Diagnosis>("diagnose");
+      set({ diagnosis });
+    } catch (error) {
+      get().toast(String(error), "error");
+    } finally {
+      set({ scanning: false });
     }
   },
 }));

@@ -8,6 +8,7 @@ import { LaunchView } from "./views/Launch";
 import { ModelsView } from "./views/Models";
 import { ProofView } from "./views/Proof";
 import { SettingsView } from "./views/Settings";
+import { ThisPCView } from "./views/ThisPC";
 
 function useTheme() {
   const theme = useUI((s) => s.snap?.saved.theme ?? "system");
@@ -63,6 +64,7 @@ export function App() {
         {view === "models" && <ModelsView />}
         {view === "launch" && <LaunchView />}
         {view === "settings" && <SettingsView />}
+        {view === "pc" && <ThisPCView />}
       </main>
       <Palette />
       <Toasts />

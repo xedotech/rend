@@ -1,5 +1,6 @@
 pub mod budget;
 pub mod cool_scheduler;
+pub mod diagnose;
 pub mod genperf;
 pub mod gguf_bpe;
 pub mod gguf_index;

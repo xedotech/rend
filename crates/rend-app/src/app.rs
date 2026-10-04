@@ -40,6 +40,8 @@ pub struct Inner {
     pub proof_cancel: Option<Arc<AtomicBool>>,
     pub download_cancel: Option<Arc<AtomicBool>>,
     pub engine_cancel: Option<Arc<AtomicBool>>,
+    /// The last This PC scan, as (compact JSON, text) strings for saving.
+    pub diagnosis: Option<(String, String)>,
     model_cache: Option<(String, u64, ModelKind)>,
 }
 
@@ -66,6 +68,7 @@ impl AppState {
                 proof_cancel: None,
                 download_cancel: None,
                 engine_cancel: None,
+                diagnosis: None,
                 model_cache: None,
             }),
             file,

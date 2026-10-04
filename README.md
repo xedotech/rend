@@ -8,6 +8,8 @@ The founder has expanded that goal: an ordinary user with a lagging laptop shoul
 
 This tree is **an early prototype, not a shippable accelerator**. It measures an explicit worker-owned memory window and offers Linux advisory IO warming. It does not increase physical RAM, establish inference acceleration, or include a GPU backend. In this build environment, GenPerf and Silent Boost produced no reliable IO gain. A structural CM from a file scan cannot justify the canonical “roughly double effective compute scale” ambition.
 
+The first Observe-layer slice is in: `rend diagnose` (CLI) and the app's **This PC** view run a read-only hardware/OS scan and report likely bottlenecks. It is implemented and locally measured on Windows only, changes nothing, and makes no performance claim; Linux and macOS return an explicit basics-only report. See [the scan evidence](docs/evidence/2026-10-04-diagnose-windows/README.md).
+
 ## Build (GUI requires Rust 1.95+ and Node 20+; core/CLI require 1.91+)
 
 The desktop app is Tauri 2 with a React interface in `crates/rend-app/ui`. Its binary embeds the built interface, so build that first:

@@ -38,6 +38,8 @@ fn main() {
             commands::proof_summary,
             commands::save_report,
             commands::structural_check,
+            commands::diagnose,
+            commands::save_diagnosis,
             commands::launch_app,
             commands::apply_boost,
             commands::import_license,

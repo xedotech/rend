@@ -176,11 +176,17 @@ export function Sidebar() {
           <ChatRow key={chat.id} id={chat.id} title={chat.title} updated={chat.updated} active={chat.id === active?.id && view === "chat"} running={running.chat_session === chat.id} />
         ))}
       </div>
-      <div className="-mx-2.5 mt-2 flex items-center gap-2.5 border-t border-line px-5 pt-2 text-[12.5px] text-text-2">
-        <Cpu size={14} strokeWidth={1.75} />
-        <span className="min-w-0 flex-1 truncate" title={`${machine.os} · ${machine.cores} cores`}>
-          This PC{machine.ram_bytes ? ` · ${Math.round(machine.ram_bytes / 1e9)} GB` : ""}
-        </span>
+      <div className="-mx-2.5 mt-2 flex items-center gap-1.5 border-t border-line px-2.5 pt-2 text-[12.5px] text-text-2">
+        <button
+          type="button"
+          aria-current={view === "pc" ? "page" : undefined}
+          onClick={() => setView("pc")}
+          title={`${machine.os} · ${machine.cores} cores`}
+          className={cx("flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left transition-colors hover:bg-hover hover:text-text", view === "pc" && "bg-sel text-text")}
+        >
+          <Cpu size={14} strokeWidth={1.75} className="flex-none" />
+          <span className="min-w-0 flex-1 truncate">This PC{machine.ram_bytes ? ` · ${Math.round(machine.ram_bytes / 1e9)} GB` : ""}</span>
+        </button>
         <button type="button" aria-label="Settings" title={`Settings (${shortcut(",", platform)})`} onClick={() => setView("settings")} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-hover hover:text-text">
           <Settings2 size={15} strokeWidth={1.75} />
         </button>

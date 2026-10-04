@@ -1,7 +1,7 @@
 use rend_core::budget::{BudgetTracker, Material, MemoryPlane};
 use rend_core::{
-    cool_scheduler::CoolScheduler, genperf, gguf_bpe::GgufBpe, gguf_index, license, models, paths,
-    proof, quant_window, qwen_window, silent_boost,
+    cool_scheduler::CoolScheduler, diagnose, genperf, gguf_bpe::GgufBpe, gguf_index, license,
+    models, paths, proof, quant_window, qwen_window, silent_boost,
 };
 use std::env;
 use std::fs;
@@ -46,6 +46,7 @@ fn parse_budget(args: &[String]) -> Result<u64, String> {
 }
 fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
+        Some("diagnose") => diagnose_cmd(&args[1..]),
         Some("proof") => proof_cmd(&args[1..]),
         Some("ai") => ai(&args[1..]),
         Some("models") => models(&args[1..]),
@@ -64,6 +65,16 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         _ => Err("unknown command; run rend help".into()),
     }
+}
+/// Read-only scan of this PC. Findings are not failures: exit 0 either way.
+fn diagnose_cmd(args: &[String]) -> Result<(), String> {
+    let report = diagnose::scan();
+    if has(args, "--json") {
+        println!("{}", report.to_json());
+    } else {
+        println!("{}", report.to_text());
+    }
+    Ok(())
 }
 fn proof_cmd(args: &[String]) -> Result<(), String> {
     if args.first().map(String::as_str) != Some("capacity") {
@@ -601,7 +612,7 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
     }
 }
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend [--budget-mib N]] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend [--budget-mib N]] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n diagnose [--json]  (read-only This PC scan)\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
 }
 #[cfg(test)]
 mod tests {

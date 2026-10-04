@@ -132,4 +132,61 @@ export type ProofPush = { type: "stage"; text: string } | { type: "done" };
 
 export type Progress = { type: "progress"; bytes: number; total: number } | { type: "done"; ok: boolean; message: string };
 
-export type View = "chat" | "proof" | "models" | "launch" | "settings";
+export type View = "chat" | "proof" | "models" | "launch" | "settings" | "pc";
+
+// Mirrors rend-core's diagnose::Report JSON (schema 1).
+export interface Diagnosis {
+  schema: number;
+  when_unix: number;
+  duration_ms: number;
+  platform: string;
+  supported: boolean;
+  os: { name: string; build: number | null; arch: string };
+  cpu: {
+    name: string;
+    logical: number;
+    physical: number | null;
+    features: { sse4_2: boolean; avx: boolean; avx2: boolean; avx512f: boolean; fma: boolean };
+    base_mhz: number | null;
+    max_mhz_now: number | null;
+    load_pct: number | null;
+  };
+  memory: {
+    total_bytes: number | null;
+    available_bytes: number | null;
+    load_pct: number | null;
+    commit_bytes: number | null;
+    commit_limit_bytes: number | null;
+    pagefiles: string[];
+  };
+  volumes: {
+    drive: string;
+    kind: string;
+    filesystem: string;
+    media: string;
+    bus: string;
+    model: string | null;
+    total_bytes: number;
+    free_bytes: number;
+    system_drive: boolean;
+  }[];
+  gpus: {
+    name: string;
+    driver: string | null;
+    driver_date: string | null;
+    vendor: string;
+    dedicated_bytes: number | null;
+  }[];
+  power: { on_battery: boolean | null; battery_pct: number | null; scheme: string; scheme_name: string | null };
+  runtime: { webview2: boolean; elevated: boolean | null };
+  startup: { total: number | null; enabled: number | null; names: string[] };
+  current: {
+    cpu_pct: number | null;
+    processes: number | null;
+    top_cpu: { name: string; cpu_pct: number }[];
+    top_memory: { name: string; bytes: number }[];
+    uptime_hours: number | null;
+  };
+  findings: { id: string; severity: "limit" | "check" | "note"; title: string; detail: string; next: string }[];
+  notes: string[];
+}

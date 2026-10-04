@@ -34,6 +34,7 @@ export function Palette() {
       { id: "proof", group: "Actions", label: "Open Proof", icon: <Gauge {...icon} />, run: go(() => setView("proof")) },
       { id: "models", group: "Actions", label: "Open Models", icon: <Box {...icon} />, run: go(() => setView("models")) },
       { id: "launch", group: "Actions", label: "Launch an app", icon: <Zap {...icon} />, run: go(() => setView("launch")) },
+      { id: "pc", group: "Actions", label: "Open This PC", icon: <Cpu {...icon} />, run: go(() => setView("pc")) },
       {
         id: "engine",
         group: "Actions",

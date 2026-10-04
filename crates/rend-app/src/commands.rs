@@ -698,6 +698,39 @@ pub fn save_report(state: State<'_, AppState>, index: usize, path: String) -> Re
     Ok(format!("Saved to {}", path.display()))
 }
 
+// ---------- this pc ----------
+
+/// The read-only This PC scan. Runs off the UI thread; the report is parsed
+/// into typed JSON for the interface and kept as strings for Save report.
+#[tauri::command]
+pub async fn diagnose(state: State<'_, AppState>, app: AppHandle) -> Reply<serde_json::Value> {
+    let report = tauri::async_runtime::spawn_blocking(rend_core::diagnose::scan)
+        .await
+        .map_err(|e| format!("The scan didn't finish: {e}"))?;
+    let json = report.to_json();
+    let text = report.to_text();
+    let value: serde_json::Value = serde_json::from_str(&json)
+        .map_err(|e| format!("The scan produced unreadable data: {e}"))?;
+    state.lock().diagnosis = Some((json, text));
+    changed(&app);
+    Ok(value)
+}
+
+/// Writes the last scan, pretty-printed, where the person picked.
+#[tauri::command]
+pub fn save_diagnosis(state: State<'_, AppState>, path: String) -> Reply<String> {
+    let inner = state.lock();
+    let (json, _text) = inner.diagnosis.clone().ok_or("Scan this PC first.")?;
+    let parsed: serde_json::Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    let pretty = serde_json::to_string_pretty(&parsed).map_err(|e| e.to_string())?;
+    let path = PathBuf::from(path);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, pretty).map_err(|e| format!("Couldn't save the report: {e}"))?;
+    Ok(format!("Saved to {}", path.display()))
+}
+
 /// The structural checks under Proof → Advanced. They read a file through a
 /// small buffer; they are not model tests.
 #[tauri::command]
@@ -788,4 +821,16 @@ pub fn reset_setup(state: State<'_, AppState>) -> Snapshot {
     inner.saved.proof_done = false;
     state.persist(&inner);
     inner.snapshot()
+}
+
+#[cfg(test)]
+mod tests {
+    /// The scan report must parse as JSON on every platform.
+    #[test]
+    fn diagnosis_json_parses_everywhere() {
+        let report = rend_core::diagnose::scan();
+        let value: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+        assert_eq!(value["schema"], 1);
+        assert!(value["findings"].is_array());
+    }
 }
