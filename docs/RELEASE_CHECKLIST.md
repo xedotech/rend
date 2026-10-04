@@ -31,7 +31,7 @@ The normative target is the [founder's original prompt](FOUNDER_MASTER_PROMPT.md
 - [ ] Consumer bottleneck diagnosis and one reversible, task-specific editing/game/lag policy measured against OS defaults on a target 8–16 GiB PC; report load, frame, responsiveness, heat and battery separately where applicable. No universal gain claim.
 - [ ] True SCF-integrated decode and matched local AI A/B; WAI from useful work.
 - [ ] MoE live decode, real 3B/7B comfort and memory peak verified.
-- [ ] GenPerf and independent Boost IO gains repeated on target PCs; ffmpeg NO GAIN published.
+- [ ] GenPerf and independent Boost IO gains repeated on target PCs; ffmpeg NO GAIN published. Build VM, 2026-10-04: CAD-proxy read phase 1.745× and photo stack 1.992× after a completed readahead; end-to-end prefetch plus read is slower; ffmpeg 1.017× NO GAIN; Blender `.blend` open 1.057× with overlapping trials. Historical class targets and viewport frame time are open. See [workload gains](WORKLOAD_GAINS.md).
 - [ ] Signed offline license validation and release terms approved.
 - [ ] GGUF AppImage/deb and Windows zip built, inspected, installed and exercised.
 - [ ] GPU offload soaked on real hardware before any VRAM GREEN.
