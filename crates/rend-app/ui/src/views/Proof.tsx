@@ -79,14 +79,14 @@ function Detail({ record, index }: { record: ProofRecord; index: number }) {
               ? record.detail
               : !record.enforced
                 ? "This system can't enforce the limit yet, so the whole app may have used more."
-                : `Rend read the ${bytes(record.model_bytes)} model from disk in pieces.`}
+                : `The ${bytes(record.model_bytes)} model was read straight from disk. Windows can drop those file pages when memory is tight, so they aren't in this number.`}
         </div>
       </div>
       {record.outcome !== "failed" && (
         <div>
           <div className="flex items-baseline gap-3">
             <span className="font-mono text-[44px] font-medium leading-none tracking-[-0.04em]">{record.outcome === "did_not_fit" ? `>${record.limit_mib} MiB` : peak ? bytes(peak) : "–"}</span>
-            <span className="text-text-2">{record.enforced ? "whole-process peak" : "Rend's count"}</span>
+            <span className="text-text-2">{record.enforced ? "committed peak" : "Rend's count"}</span>
           </div>
           <div className="mt-4">
             <Gauge used={peak ?? limit} limit={limit} over={record.outcome === "did_not_fit"} />
@@ -125,7 +125,7 @@ function Detail({ record, index }: { record: ProofRecord; index: number }) {
           </div>
           <div className="mt-1 text-[12.5px] leading-relaxed text-text-2">
             {record.external.completed
-              ? `Finished — whole-process peak ${bytes(record.external.process_peak ?? 0)}.`
+              ? `Finished — committed peak ${bytes(record.external.process_peak ?? 0)}.`
               : `Couldn't run inside it — ${record.external.detail}.`}
             {!record.external.completed && record.external.process_peak !== null
               ? ` It had committed ${bytes(record.external.process_peak)} when Windows stopped it.`

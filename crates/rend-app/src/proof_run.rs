@@ -406,7 +406,7 @@ pub fn summary(record: &ProofRecord) -> String {
     let mut lines = vec![format!("Rend live Proof\n{verdict}")];
     if let Some(peak) = record.process_peak {
         lines.push(format!(
-            "Whole process peak: {}",
+            "Committed peak (whole process; memory-mapped model file pages are not commit): {}",
             crate::format::bytes(peak)
         ));
     }
@@ -435,7 +435,7 @@ pub fn summary(record: &ProofRecord) -> String {
         let line = if external.completed {
             match external.process_peak {
                 Some(peak) => format!(
-                    "{} under the same limit: finished, whole-process peak {}",
+                    "{} under the same limit: finished, committed peak {}",
                     external.engine,
                     crate::format::bytes(peak)
                 ),

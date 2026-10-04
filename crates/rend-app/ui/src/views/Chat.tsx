@@ -225,7 +225,7 @@ function MemoryPanel({ overlay }: { overlay?: boolean }) {
         </>
       )}
       <p className="mt-auto text-[12px] leading-relaxed text-text-3">
-        Proof measures the whole process with the operating system.{" "}
+        Proof has the operating system cap and measure the whole process.{" "}
         <button type="button" className="text-text-2 underline underline-offset-2 hover:text-text" onClick={() => setView("proof")}>
           Run Proof
         </button>
