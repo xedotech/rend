@@ -201,7 +201,11 @@ fn ai(args: &[String]) -> Result<(), String> {
         return Err("--temp must be between 0 and 1.5".into());
     }
     match opt(args, "--engine")?.unwrap_or("external") {
-        "external" => {}
+        "external" => {
+            if opt(args, "--draft-model")?.is_some() {
+                return Err("--draft-model only works with --engine rend".into());
+            }
+        }
         "rend" => {
             let budget_mib: u64 = opt(args, "--budget-mib")?
                 .unwrap_or("64")
@@ -210,6 +214,13 @@ fn ai(args: &[String]) -> Result<(), String> {
             if !(1..=65_536).contains(&budget_mib) {
                 return Err("--budget-mib must be between 1 and 65536".into());
             }
+            let draft_k: usize = opt(args, "--draft-k")?
+                .unwrap_or("4")
+                .parse()
+                .map_err(|_| "invalid --draft-k")?;
+            if !(1..=16).contains(&draft_k) {
+                return Err("--draft-k must be between 1 and 16".into());
+            }
             return ai_rend(
                 path,
                 prompt,
@@ -217,6 +228,8 @@ fn ai(args: &[String]) -> Result<(), String> {
                 temperature,
                 has(args, "--raw"),
                 budget_mib * 1024 * 1024,
+                opt(args, "--draft-model")?.map(PathBuf::from),
+                draft_k,
             );
         }
         other => {
@@ -257,9 +270,44 @@ fn ai(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Incremental detokenizer + stdout writer shared by the sequential and
+/// speculative decode loops — emitted tokens render identically either way.
+struct TokenSink<'a> {
+    eos: Option<usize>,
+    tokenizer: &'a GgufBpe,
+    pending: Vec<u8>,
+    out: &'a mut dyn Write,
+}
+
+impl TokenSink<'_> {
+    fn emit(&mut self, id: usize) -> Result<(), String> {
+        if Some(id) == self.eos {
+            return Ok(());
+        }
+        let id = u32::try_from(id).map_err(|_| "generated token ID too large")?;
+        if self.tokenizer.is_padding(id) {
+            return Err(format!("model selected padded token ID {id}"));
+        }
+        if let Some(chunk) = self.tokenizer.push_token(&mut self.pending, id)? {
+            self.out
+                .write_all(chunk.as_bytes())
+                .and_then(|()| self.out.flush())
+                .map_err(|e| format!("stdout: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Budget denials are the only speculative failures allowed to fall back —
+/// real bugs must surface, not hide behind a sequential retry.
+fn is_budget_denial(error: &str) -> bool {
+    error.contains("Exceeded") || error.contains("admission rejected")
+}
+
 /// Experimental Rend-owned decode path: GGUF-native tokenizer + row-window
 /// quantized decoder, greedy only. No external engine process is spawned.
 /// Slow scalar kernels (seconds/token) — the value is the bounded footprint.
+#[allow(clippy::too_many_arguments)]
 fn ai_rend(
     path: &Path,
     prompt: &str,
@@ -267,6 +315,8 @@ fn ai_rend(
     temperature: f32,
     raw: bool,
     budget_bytes: u64,
+    draft_model: Option<PathBuf>,
+    draft_k: usize,
 ) -> Result<(), String> {
     if temperature > 0.0 {
         eprintln!("note: experimental Rend engine is greedy-only; ignoring --temp");
@@ -281,47 +331,113 @@ fn ai_rend(
     let mut model = quant_window::WindowModel::open(path)?;
     model.set_reference_activation_rounding(true);
     let tokenizer = GgufBpe::load(model.index(), path)?;
+    // Optional speculative-decoding draft: must share the target's
+    // vocabulary byte-for-byte or its token IDs mean different text.
+    let mut draft = match &draft_model {
+        Some(draft_path) => {
+            let mut draft = quant_window::WindowModel::open(draft_path)
+                .map_err(|e| format!("draft model: {e}"))?;
+            draft.set_reference_activation_rounding(true);
+            let draft_tokenizer = GgufBpe::load(draft.index(), draft_path)
+                .map_err(|e| format!("draft tokenizer: {e}"))?;
+            let (t_fp, d_fp) = (
+                tokenizer.vocab_fingerprint(),
+                draft_tokenizer.vocab_fingerprint(),
+            );
+            if t_fp != d_fp {
+                return Err(format!(
+                    "--draft-model vocabulary differs from the target (fingerprint {d_fp:016x} vs {t_fp:016x}); speculative decoding requires identical token bytes"
+                ));
+            }
+            eprintln!(
+                "speculation: draft={} k={draft_k} vocab fingerprint {t_fp:016x} (match)",
+                draft_path.display()
+            );
+            Some(draft)
+        }
+        None => None,
+    };
     let prompt_ids = tokenizer.encode(&text)?;
     let ids: Vec<usize> = prompt_ids.iter().map(|id| *id as usize).collect();
     let eos = qwen_window::QwenConfig::from_index(model.index())
         .ok()
         .and_then(|c| c.eos_token_id);
     let cancel = AtomicBool::new(false);
-    let mut pending = Vec::new();
     let start = Instant::now();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let prompt_count = ids.len();
     let mut prompt_done = start;
-    let result = qwen_window::generate_greedy_observed(
-        &mut model,
-        &ids,
-        max_tokens as usize,
-        &tracker,
-        &cancel,
-        |read| {
-            if read == prompt_count {
-                prompt_done = Instant::now();
+    let mut sink = TokenSink {
+        eos,
+        tokenizer: &tokenizer,
+        pending: Vec::new(),
+        out: &mut out,
+    };
+    let (result, spec) = match draft.as_mut() {
+        Some(draft) => {
+            match qwen_window::generate_greedy_speculative(
+                &mut model,
+                draft,
+                &ids,
+                max_tokens as usize,
+                draft_k,
+                &tracker,
+                &cancel,
+                |read| {
+                    if read == prompt_count {
+                        prompt_done = Instant::now();
+                    }
+                },
+                |id| sink.emit(id),
+            ) {
+                Ok((result, stats)) => (result, Some(stats)),
+                // A budget rejection is a configuration fact, not a bug:
+                // warn loudly and decode sequentially — never silently
+                // bypass the shared ceiling.
+                Err(e) if is_budget_denial(&e) => {
+                    eprintln!(
+                        "speculation disabled (shared budget cannot hold both models): {e}; decoding sequentially"
+                    );
+                    (
+                        qwen_window::generate_greedy_observed(
+                            &mut model,
+                            &ids,
+                            max_tokens as usize,
+                            &tracker,
+                            &cancel,
+                            |read| {
+                                if read == prompt_count {
+                                    prompt_done = Instant::now();
+                                }
+                            },
+                            |id| sink.emit(id),
+                        )?,
+                        None,
+                    )
+                }
+                Err(e) => return Err(e),
             }
-        },
-        |id| {
-            if Some(id) == eos {
-                return Ok(());
-            }
-            let id = u32::try_from(id).map_err(|_| "generated token ID too large")?;
-            if tokenizer.is_padding(id) {
-                return Err(format!("model selected padded token ID {id}"));
-            }
-            if let Some(chunk) = tokenizer.push_token(&mut pending, id)? {
-                out.write_all(chunk.as_bytes())
-                    .and_then(|()| out.flush())
-                    .map_err(|e| format!("stdout: {e}"))?;
-            }
-            Ok(())
-        },
-    )?;
-    if !pending.is_empty() {
-        let tail = String::from_utf8_lossy(&pending);
+        }
+        None => (
+            qwen_window::generate_greedy_observed(
+                &mut model,
+                &ids,
+                max_tokens as usize,
+                &tracker,
+                &cancel,
+                |read| {
+                    if read == prompt_count {
+                        prompt_done = Instant::now();
+                    }
+                },
+                |id| sink.emit(id),
+            )?,
+            None,
+        ),
+    };
+    if !sink.pending.is_empty() {
+        let tail = String::from_utf8_lossy(&sink.pending);
         out.write_all(tail.as_bytes())
             .map_err(|e| format!("stdout: {e}"))?;
     }
@@ -356,6 +472,16 @@ fn ai_rend(
         result.kv_bytes,
         tracker.peak()
     );
+    if let Some(stats) = &spec {
+        eprintln!(
+            "speculation: k={} rounds={} drafted={} accepted={} mean_accepted={:.2}/round",
+            draft_k,
+            stats.rounds,
+            stats.drafted,
+            stats.accepted,
+            stats.accepted as f64 / stats.rounds.max(1) as f64,
+        );
+    }
     // One machine-readable line for the desktop app's live Proof.
     eprintln!(
         "rend-stats tokens={} seconds={:.3} prompt_s={:.3} decode_s={:.3} decode_toks={:.2} owner_peak={} limit={} weights={} kv={} activations={}",
@@ -370,6 +496,12 @@ fn ai_rend(
         tracker.peak_by_material(Material::Kv),
         tracker.peak_by_material(Material::Activations),
     );
+    if let Some(stats) = &spec {
+        eprintln!(
+            "rend-spec k={} rounds={} drafted={} accepted={}",
+            draft_k, stats.rounds, stats.drafted, stats.accepted
+        );
+    }
     Ok(())
 }
 fn engine() -> Result<PathBuf, String> {

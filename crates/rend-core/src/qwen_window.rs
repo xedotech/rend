@@ -259,6 +259,100 @@ impl<'a> QwenSession<'a> {
         Ok(())
     }
 
+    /// Positions worth of per-position transient bytes a batched layer can
+    /// touch at once (hidden/normed/QKV/attention/FFN buffers), plus a 25%
+    /// margin — used to shrink the tile under tight budgets toward the
+    /// serial path's footprint.
+    fn batch_position_bytes(&self) -> u64 {
+        let c = &self.config;
+        let per_pos =
+            (3 * c.embedding + 2 * c.q_width() + 2 * c.kv_width() + 3 * c.feed_forward) as u64 * 4
+                + c.kv_width() as u64 * 4;
+        per_pos + per_pos / 4
+    }
+
+    /// Largest tile that still fits under the remaining budget, clamped to
+    /// the configured cap (`REND_PREFILL_TILE`, default `PREFILL_TILE`; the
+    /// env override exists for honest serial-vs-batched A/B measurement).
+    /// A tight budget degrades gracefully to size-1 tiles — the same
+    /// footprint as the serial path.
+    fn batch_tile(&self) -> usize {
+        let avail = self
+            .budget
+            .limit_bytes()
+            .saturating_sub(self.budget.current());
+        let fit = avail / self.batch_position_bytes().max(1);
+        (fit as usize).clamp(1, prefill_tile_cap())
+    }
+
+    /// Batched prefill: runs `token_ids` through all layers with one
+    /// grouped matvec per tensor set instead of one per position. The
+    /// per-position math is unchanged, so KV contents and downstream
+    /// logits are bit-identical to serial [`step_prefill`]. Returns the
+    /// final hidden state of every position (callers that only need the
+    /// last one drop the rest, releasing their leases).
+    fn prefill_positions(
+        &mut self,
+        model: &mut WindowModel,
+        token_ids: &[usize],
+        cancel: &AtomicBool,
+    ) -> Result<Vec<LeasedVector<'a>>, String> {
+        if token_ids.is_empty() {
+            return Err("batched prefill needs at least one token".into());
+        }
+        if self
+            .position
+            .checked_add(token_ids.len())
+            .is_none_or(|end| end > self.config.context)
+        {
+            return Err("token sequence exceeds Qwen context".into());
+        }
+        let mut hidden = Vec::with_capacity(token_ids.len());
+        for &token_id in token_ids {
+            let h = model.read_row("token_embd.weight", token_id, self.budget, cancel)?;
+            if h.values.len() != self.config.embedding {
+                return Err("token embedding width does not match Qwen metadata".into());
+            }
+            hidden.push(h);
+        }
+        let position_base = self.position;
+        for (layer, layer_kv) in self.kv.iter_mut().enumerate() {
+            let (next_hidden, entries, q_l2_first) = forward_layer_batch(
+                model,
+                layer,
+                hidden,
+                layer_kv,
+                position_base,
+                &self.config,
+                self.budget,
+                cancel,
+            )?;
+            if layer == 0 && position_base == 0 {
+                self.first_q_l2 = q_l2_first;
+            }
+            layer_kv.extend(entries);
+            hidden = next_hidden;
+        }
+        self.position += token_ids.len();
+        Ok(hidden)
+    }
+
+    /// Drops the newest KV entries down to `keep` per layer — speculative
+    /// verify rolls back rejected draft positions this way. Leases release
+    /// on drop, so the owner accounting unwinds honestly. `position` is
+    /// resynced to the real consumed count, not the requested keep (the
+    /// draft session may hold fewer entries than `keep` asks to retain).
+    fn truncate_kv(&mut self, keep: usize) {
+        for layer_kv in &mut self.kv {
+            layer_kv.truncate(keep);
+        }
+        self.position = self.kv_len();
+    }
+
+    fn kv_len(&self) -> usize {
+        self.kv.first().map(Vec::len).unwrap_or(0)
+    }
+
     fn step_with_trace(
         &mut self,
         model: &mut WindowModel,
@@ -307,25 +401,7 @@ impl<'a> QwenSession<'a> {
             on_layer(layer, &hidden.values);
         }
         self.position += 1;
-        let normalized = normalized(
-            model,
-            "output_norm.weight",
-            &hidden.values,
-            &self.config,
-            self.budget,
-            cancel,
-        )?;
-        drop(hidden);
-        let logits = model.matvec(
-            self.config.output_tensor,
-            &normalized.values,
-            self.budget,
-            cancel,
-        )?;
-        if logits.values.iter().any(|value| !value.is_finite()) {
-            return Err("non-finite output logits".into());
-        }
-        Ok(logits)
+        final_logits(model, &hidden.values, &self.config, self.budget, cancel)
     }
 
     fn kv_bytes(&self) -> usize {
@@ -337,6 +413,56 @@ impl<'a> QwenSession<'a> {
     }
 }
 
+/// Output-projection tail shared by `step` and the batched prefill:
+/// RMSNorm against `output_norm.weight`, then the `output.weight` (or tied
+/// `token_embd.weight`) matvec. Identical math either way.
+fn final_logits<'a>(
+    model: &mut WindowModel,
+    hidden: &[f32],
+    config: &QwenConfig,
+    budget: &'a BudgetTracker,
+    cancel: &AtomicBool,
+) -> Result<LeasedVector<'a>, String> {
+    let normalized = normalized(model, "output_norm.weight", hidden, config, budget, cancel)?;
+    let logits = model.matvec(config.output_tensor, &normalized.values, budget, cancel)?;
+    if logits.values.iter().any(|value| !value.is_finite()) {
+        return Err("non-finite output logits".into());
+    }
+    Ok(logits)
+}
+
+/// Batched variant of the output projection for speculative verify:
+/// logits for every position in `hidden` (`position * vocab` layout).
+fn final_logits_batch<'a>(
+    model: &mut WindowModel,
+    hidden: &[&[f32]],
+    config: &QwenConfig,
+    budget: &'a BudgetTracker,
+    cancel: &AtomicBool,
+) -> Result<LeasedVector<'a>, String> {
+    let norm_w = model.read_f32_vector("output_norm.weight", budget, cancel)?;
+    let mut normed = Vec::with_capacity(hidden.len());
+    for h in hidden {
+        normed.push(normalized_with(
+            &norm_w.values,
+            h,
+            config,
+            budget,
+            "output_norm.weight",
+        )?);
+    }
+    let inputs: Vec<&[f32]> = normed.iter().map(|v| v.values.as_slice()).collect();
+    let logits = model
+        .matvec_multi_batch(&[config.output_tensor], &inputs, budget, cancel)?
+        .into_iter()
+        .next()
+        .ok_or("missing output projection")?;
+    if logits.values.iter().any(|value| !value.is_finite()) {
+        return Err("non-finite output logits".into());
+    }
+    Ok(logits)
+}
+
 fn argmax(logits: &[f32]) -> Result<(usize, f32), String> {
     logits
         .iter()
@@ -344,6 +470,22 @@ fn argmax(logits: &[f32]) -> Result<(usize, f32), String> {
         .enumerate()
         .max_by(|left, right| left.1.total_cmp(&right.1))
         .ok_or_else(|| "empty output logits".into())
+}
+
+/// Prompt positions per prefill tile: bounds the temporary hidden/projection
+/// buffers while still amortizing weight IO across the tile. llama.cpp's
+/// default batch size is 512, but this decoder's win is a single weight
+/// read per tile — 32 already removes most of the repeated IO.
+const PREFILL_TILE: usize = 32;
+
+/// `REND_PREFILL_TILE` caps the prompt tile — `1` degenerates to the serial
+/// per-position schedule so before/after timings come from the same binary.
+fn prefill_tile_cap() -> usize {
+    std::env::var("REND_PREFILL_TILE")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|v| v.clamp(1, 256))
+        .unwrap_or(PREFILL_TILE)
 }
 
 struct LayerKv<'a> {
@@ -538,17 +680,28 @@ pub fn generate_greedy_observed(
     {
         return Err("greedy generation exceeds Qwen context".into());
     }
-    let mut next_id = 0;
-    for (read, &token_id) in prompt_ids.iter().enumerate() {
-        if read + 1 == prompt_ids.len() {
-            let logits = session.step(model, token_id, cancel)?;
-            next_id = argmax(&logits.values)?.0;
-        } else {
-            // KV-only step: identical state, no output.weight matvec.
-            session.step_prefill(model, token_id, cancel)?;
-        }
-        on_prompt(read + 1);
+    // Batched prefill: prompt positions run in tiles, one grouped matvec
+    // per tensor per tile instead of one full forward per token. The
+    // math is bit-identical to the serial path (same kernels, same
+    // per-position activations, same causal attention order) — only the
+    // weight IO amortizes.
+    let mut last_hidden = None;
+    let mut read = 0;
+    while read < prompt_ids.len() {
+        // The tile shrinks under tight budgets toward the serial footprint.
+        let tile = session.batch_tile().min(prompt_ids.len() - read);
+        let hiddens = session.prefill_positions(model, &prompt_ids[read..read + tile], cancel)?;
+        last_hidden = hiddens.into_iter().last();
+        read += tile;
+        on_prompt(read);
     }
+    let last_hidden = last_hidden.ok_or("greedy generation needs prompt tokens")?;
+    // The 607 KB logits lease must release before decode — scoping it keeps
+    // tight-budget runs from holding two vocab-sized buffers at once.
+    let mut next_id = {
+        let logits = final_logits(model, &last_hidden.values, &session.config, budget, cancel)?;
+        argmax(&logits.values)?.0
+    };
     let mut generated = Vec::with_capacity(max_new_tokens);
     generated.push(next_id);
     on_token(next_id)?;
@@ -565,6 +718,252 @@ pub fn generate_greedy_observed(
         token_ids: generated,
         kv_bytes: session.kv_bytes(),
     })
+}
+
+/// Acceptance bookkeeping for speculative decoding: proposals offered,
+/// proposals accepted, and verify rounds — the mean accepted per round is
+/// `accepted / rounds`.
+pub struct SpecStats {
+    pub drafted: usize,
+    pub accepted: usize,
+    pub rounds: usize,
+}
+
+/// Greedy speculative decoding: `draft` proposes up to `draft_k` tokens,
+/// `target` verifies them in ONE batched pass (reusing `prefill_positions`),
+/// and the longest matching greedy prefix is emitted. Emitted tokens are
+/// bit-identical to `generate_greedy_observed` on the target alone — every
+/// emitted token is either a draft proposal the target's own argmax matched
+/// or the target's argmax directly. Both sessions admit all owner bytes
+/// (weights scratch, activations, KV) against the same `budget`.
+///
+/// Round mechanics (positions are absolute sequence indices):
+///   1. Draft catches up: any emitted token the draft has not consumed is
+///      fed through `draft.step`; the last step's argmax is proposal 1.
+///   2. Draft proposes `K` tokens via serial steps (each consumes the
+///      previous proposal).
+///   3. Target verify batch = [not-yet-consumed emitted tail] + proposals,
+///      run through `prefill_positions`. A hidden state for the token at
+///      position `j` yields the argmax distribution for `j+1`.
+///   4. Proposals are checked in order; the first mismatch emits the
+///      target's own choice as the correction and the round ends. All-K
+///      matches emit the target's bonus argmax too — so every round emits
+///      `accepted + 1` tokens (K+1 on a perfect round).
+///   5. Rejected positions are unwound with `truncate_kv` on both sessions.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_greedy_speculative(
+    target: &mut WindowModel,
+    draft: &mut WindowModel,
+    prompt_ids: &[usize],
+    max_new_tokens: usize,
+    draft_k: usize,
+    budget: &BudgetTracker,
+    cancel: &AtomicBool,
+    mut on_prompt: impl FnMut(usize),
+    mut on_token: impl FnMut(usize) -> Result<(), String>,
+) -> Result<(GreedyResult, SpecStats), String> {
+    if prompt_ids.is_empty() || max_new_tokens == 0 {
+        return Err("greedy generation needs prompt and output tokens".into());
+    }
+    if draft_k == 0 {
+        return Err("speculative decoding needs --draft-k >= 1".into());
+    }
+    let mut target_session = QwenSession::new(target, budget)?;
+    let mut draft_session = QwenSession::new(draft, budget)?;
+    let plen = prompt_ids.len();
+    let ctx = target_session
+        .config
+        .context
+        .min(draft_session.config.context);
+    if plen
+        .checked_add(max_new_tokens - 1)
+        .is_none_or(|total| total > ctx)
+    {
+        return Err("greedy generation exceeds Qwen context".into());
+    }
+    let eos = target_session.config.eos_token_id;
+    let draft_eos = draft_session.config.eos_token_id;
+
+    // Prefill both sessions. Draft first so the target's tiled prefill still
+    // drives the prompt-progress callback the same way serial decode does.
+    let mut draft_last = None;
+    let mut read = 0;
+    while read < plen {
+        let tile = draft_session.batch_tile().min(plen - read);
+        let hiddens =
+            draft_session.prefill_positions(draft, &prompt_ids[read..read + tile], cancel)?;
+        draft_last = hiddens.into_iter().last();
+        read += tile;
+    }
+    let mut target_last = None;
+    read = 0;
+    while read < plen {
+        let tile = target_session.batch_tile().min(plen - read);
+        let hiddens =
+            target_session.prefill_positions(target, &prompt_ids[read..read + tile], cancel)?;
+        target_last = hiddens.into_iter().last();
+        read += tile;
+        on_prompt(read);
+    }
+    // Target's argmax for the first generated position — acts as the
+    // round-0 prediction the draft's first proposal is checked against.
+    // `None` afterwards: later rounds always carry an unconsumed tail
+    // token, so `pos == base` can only occur on round 0.
+    let mut first_choice = Some({
+        let logits = final_logits(
+            target,
+            &target_last
+                .ok_or("greedy generation needs prompt tokens")?
+                .values,
+            &target_session.config,
+            budget,
+            cancel,
+        )?;
+        argmax(&logits.values)?.0
+    });
+    let mut draft_choice = {
+        let logits = final_logits(
+            draft,
+            &draft_last
+                .ok_or("greedy generation needs prompt tokens")?
+                .values,
+            &draft_session.config,
+            budget,
+            cancel,
+        )?;
+        argmax(&logits.values)?.0
+    };
+
+    let mut out: Vec<usize> = Vec::with_capacity(max_new_tokens);
+    let mut stats = SpecStats {
+        drafted: 0,
+        accepted: 0,
+        rounds: 0,
+    };
+    while out.len() < max_new_tokens {
+        let q_fill = plen + out.len(); // next sequence position to emit
+        if q_fill >= ctx {
+            break;
+        }
+        // (1) Draft catches up on emitted tokens it has not consumed; the
+        //     last step's logits predict `q_fill` — the first proposal.
+        while draft_session.position < q_fill {
+            let tok = out[draft_session.position - plen];
+            let logits = draft_session.step(draft, tok, cancel)?;
+            draft_choice = argmax(&logits.values)?.0;
+        }
+        // (2) Draft proposes K tokens for positions q_fill..q_fill+K-1.
+        let mut proposals = vec![draft_choice];
+        stats.drafted += 1;
+        let k = draft_k.min(ctx - q_fill);
+        while proposals.len() < k {
+            let logits = draft_session.step(draft, *proposals.last().unwrap(), cancel)?;
+            let choice = argmax(&logits.values)?.0;
+            proposals.push(choice);
+            stats.drafted += 1;
+            // Proposals beyond a draft EOS can never emit: if the target
+            // agrees on EOS the run ends there, otherwise this proposal is
+            // rejected and nothing after it is consulted.
+            if Some(choice) == draft_eos || Some(choice) == eos {
+                break;
+            }
+        }
+        // (3) Verify batch: the target has not consumed the round's tail
+        //     token yet — it goes first so its hidden state predicts
+        //     `q_fill`; each proposal then predicts the next position.
+        let mut inputs = Vec::with_capacity(proposals.len() + 1);
+        for pos in target_session.position..q_fill {
+            inputs.push(out[pos - plen]);
+        }
+        inputs.extend_from_slice(&proposals);
+        let base = target_session.position; // absolute position of inputs[0]
+        let hiddens = target_session.prefill_positions(target, &inputs, cancel)?;
+        // logits[i] (from hiddens[i]) predicts position base+i+1. With the
+        // tail this covers q_fill..=q_fill+k; on round 0 it covers
+        // q_fill+1..=q_fill+k and `first_choice` covers q_fill itself.
+        // One batched output projection reads the vocab tensor once for the
+        // whole round — per-position logits would re-read it K+1 times.
+        let hidden_refs: Vec<&[f32]> = hiddens.iter().map(|h| h.values.as_slice()).collect();
+        let logits_all =
+            final_logits_batch(target, &hidden_refs, &target_session.config, budget, cancel)?;
+        let vocab = logits_all.values.len() / hiddens.len();
+        // Target argmax for absolute position `pos`: `base` uses the saved
+        // round-0 prediction; anything else comes from the batch logits.
+        let choice_at = |pos: usize| -> Result<usize, String> {
+            if pos == base {
+                first_choice.ok_or("internal: missing prefill prediction".to_string())
+            } else {
+                let idx = pos - base - 1;
+                argmax(&logits_all.values[idx * vocab..(idx + 1) * vocab]).map(|a| a.0)
+            }
+        };
+        let (n, emitted) = spec_accept(&proposals, choice_at, q_fill)?;
+        drop(logits_all);
+        drop(hiddens);
+        stats.accepted += n;
+        stats.rounds += 1;
+        // (4) Roll back consumed-but-unemitted positions on both sessions.
+        target_session.truncate_kv(q_fill + n);
+        draft_session.truncate_kv(q_fill + n);
+        // (5) Emit: respect the token cap; a target EOS ends the run — and
+        //     every emitted token came from the target's own argmax, so the
+        //     stream is identical to sequential decoding.
+        let mut stop = false;
+        for tok in emitted {
+            if out.len() >= max_new_tokens {
+                break;
+            }
+            out.push(tok);
+            on_token(tok)?;
+            if Some(tok) == eos {
+                stop = true;
+                break;
+            }
+        }
+        if stop {
+            break;
+        }
+        first_choice = None; // consumed: later rounds always carry a tail
+    }
+    Ok((
+        GreedyResult {
+            token_ids: out,
+            kv_bytes: target_session.kv_bytes() + draft_session.kv_bytes(),
+        },
+        stats,
+    ))
+}
+
+/// Speculative acceptance: `proposals[i]` claims position `q_fill+i`.
+/// `target_choice(pos)` is the target's own argmax for `pos`. Returns
+/// `(accepted, emitted)` — the accepted prefix plus one target-token tail
+/// (the correction on first mismatch, or the bonus argmax when every
+/// proposal matched). Pure function of the target's argmaxes, so emitted
+/// tokens are identical to sequential greedy decoding by construction.
+fn spec_accept(
+    proposals: &[usize],
+    target_choice: impl Fn(usize) -> Result<usize, String>,
+    q_fill: usize,
+) -> Result<(usize, Vec<usize>), String> {
+    let mut n = 0usize;
+    let mut correction = None;
+    for (i, &proposal) in proposals.iter().enumerate() {
+        let choice = target_choice(q_fill + i)?;
+        if choice == proposal {
+            n += 1;
+        } else {
+            correction = Some(choice);
+            break;
+        }
+    }
+    let mut emitted: Vec<usize> = proposals[..n].to_vec();
+    if n == proposals.len() {
+        // Perfect round: the position after the last proposal is free.
+        emitted.push(target_choice(q_fill + proposals.len())?);
+    } else {
+        emitted.push(correction.expect("rejection always sets a correction"));
+    }
+    Ok((n, emitted))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -764,6 +1163,256 @@ fn forward_layer<'a>(
     })
 }
 
+/// Batched layer forward for prompt prefill and speculative verify: each
+/// quantized tensor is read once per layer for all `hidden` positions
+/// (weight IO amortizes across the batch), while every per-position vector
+/// step — RMSNorm, optional biases/QK head norm, RoPE, causal attention,
+/// SwiGLU, residual adds — runs the identical math as [`forward_layer`].
+/// Returns the next hidden state per position plus this layer's KV entries
+/// in position order (leases identical to the serial path).
+#[allow(clippy::too_many_arguments)]
+fn forward_layer_batch<'a>(
+    model: &mut WindowModel,
+    layer: usize,
+    mut hidden: Vec<LeasedVector<'a>>,
+    past: &[LayerKv<'a>],
+    position_base: usize,
+    config: &QwenConfig,
+    budget: &'a BudgetTracker,
+    cancel: &AtomicBool,
+) -> Result<(Vec<LeasedVector<'a>>, Vec<LayerKv<'a>>, f32), String> {
+    let positions = hidden.len();
+    let prefix = format!("blk.{layer}");
+    // Per-layer weight vectors are read once for the whole batch — values
+    // are the same bytes a serial pass would re-read per position.
+    let attn_norm_w =
+        model.read_f32_vector(&format!("{prefix}.attn_norm.weight"), budget, cancel)?;
+    let (q_norm_w, k_norm_w) = if config.qk_norm {
+        (
+            Some(model.read_f32_vector(&format!("{prefix}.attn_q_norm.weight"), budget, cancel)?),
+            Some(model.read_f32_vector(&format!("{prefix}.attn_k_norm.weight"), budget, cancel)?),
+        )
+    } else {
+        (None, None)
+    };
+    let (q_bias, k_bias, v_bias) = if config.has_attn_bias {
+        (
+            Some(model.read_f32_vector(&format!("{prefix}.attn_q.bias"), budget, cancel)?),
+            Some(model.read_f32_vector(&format!("{prefix}.attn_k.bias"), budget, cancel)?),
+            Some(model.read_f32_vector(&format!("{prefix}.attn_v.bias"), budget, cancel)?),
+        )
+    } else {
+        (None, None, None)
+    };
+    let mut normed = Vec::with_capacity(positions);
+    for h in &hidden {
+        normed.push(normalized_with(
+            &attn_norm_w.values,
+            &h.values,
+            config,
+            budget,
+            &format!("{prefix}.attn_norm.weight"),
+        )?);
+    }
+    let inputs: Vec<&[f32]> = normed.iter().map(|v| v.values.as_slice()).collect();
+    let mut qkv = model
+        .matvec_multi_batch(
+            &[
+                &format!("{prefix}.attn_q.weight"),
+                &format!("{prefix}.attn_k.weight"),
+                &format!("{prefix}.attn_v.weight"),
+            ],
+            &inputs,
+            budget,
+            cancel,
+        )?
+        .into_iter();
+    let mut q_all = qkv.next().ok_or("missing Q projection")?;
+    let mut k_all = qkv.next().ok_or("missing K projection")?;
+    let mut v_all = qkv.next().ok_or("missing V projection")?;
+    drop(qkv);
+    drop(normed);
+    let (q_width, kv_width) = (config.q_width(), config.kv_width());
+    if q_all.values.len() != q_width * positions
+        || k_all.values.len() != kv_width * positions
+        || v_all.values.len() != kv_width * positions
+    {
+        return Err("Qwen projection width disagrees with metadata".into());
+    }
+    let mut keys: Vec<Vec<u16>> = Vec::with_capacity(positions);
+    let mut values: Vec<Vec<u16>> = Vec::with_capacity(positions);
+    let mut leases: Vec<Lease<'a>> = Vec::with_capacity(positions);
+    let mut q_l2_first = 0_f32;
+    for p in 0..positions {
+        // Order identical to the serial path: bias, QK head norm, RoPE,
+        // then f16 rounding into the KV cache.
+        if let Some(vb) = &v_bias {
+            apply_bias_with(
+                &vb.values,
+                &mut v_all.values[p * kv_width..(p + 1) * kv_width],
+                kv_width,
+                &format!("{prefix}.attn_v.bias"),
+            )?;
+        }
+        let q = &mut q_all.values[p * q_width..(p + 1) * q_width];
+        let k = &mut k_all.values[p * kv_width..(p + 1) * kv_width];
+        if let (Some(qb), Some(kb)) = (&q_bias, &k_bias) {
+            apply_bias_with(&qb.values, q, q_width, &format!("{prefix}.attn_q.bias"))?;
+            apply_bias_with(&kb.values, k, kv_width, &format!("{prefix}.attn_k.bias"))?;
+        }
+        if let (Some(qn), Some(kn)) = (&q_norm_w, &k_norm_w) {
+            apply_head_norm_with(&qn.values, q, config)?;
+            apply_head_norm_with(&kn.values, k, config)?;
+        }
+        let q_l2 = q.iter().map(|value| value * value).sum::<f32>().sqrt();
+        if !q_l2.is_finite() {
+            return Err("non-finite Q projection".into());
+        }
+        if p == 0 {
+            q_l2_first = q_l2;
+        }
+        apply_rope(q, config.head_dim, position_base + p, config.rope_freq_base)?;
+        apply_rope(k, config.head_dim, position_base + p, config.rope_freq_base)?;
+        // KV cache entries are stored f16 like the pinned engine defaults;
+        // the lease is identical to the serial path's (one per position).
+        let kv_bytes = kv_width.checked_mul(4).ok_or("KV size overflow")?;
+        leases.push(
+            budget
+                .try_admit(Material::Kv, kv_bytes as u64)
+                .map_err(|e| format!("KV admission rejected: {e:?}"))?,
+        );
+        keys.push(k.iter().map(|&v| f32_to_f16_bits(v)).collect());
+        values.push(
+            v_all.values[p * kv_width..(p + 1) * kv_width]
+                .iter()
+                .map(|&v| f32_to_f16_bits(v))
+                .collect(),
+        );
+    }
+    drop(k_all);
+    drop(v_all);
+    // Causal attention per position: past entries first, then this batch's
+    // own K/V prefix — the same visit order the serial path uses.
+    let mut attn_inputs = Vec::with_capacity(positions);
+    let mut attn_values: Vec<LeasedVector> = Vec::with_capacity(positions);
+    for p in 0..positions {
+        let mut chain: Vec<(&[u16], &[u16])> = Vec::with_capacity(past.len() + p + 1);
+        for entry in past {
+            chain.push((&entry._key, &entry._value));
+        }
+        for i in 0..=p {
+            chain.push((&keys[i], &values[i]));
+        }
+        attn_values.push(attention_chain(
+            &q_all.values[p * q_width..(p + 1) * q_width],
+            &chain,
+            config,
+            budget,
+            cancel,
+        )?);
+    }
+    drop(q_all);
+    for v in &attn_values {
+        attn_inputs.push(v.values.as_slice());
+    }
+    let mut attn_out = model
+        .matvec_multi_batch(
+            &[&format!("{prefix}.attn_output.weight")],
+            &attn_inputs,
+            budget,
+            cancel,
+        )?
+        .into_iter()
+        .next()
+        .ok_or("missing attention output projection")?;
+    drop(attn_values);
+    let embd = config.embedding;
+    for (h, out) in hidden
+        .iter_mut()
+        .zip(attn_out.values.chunks_exact_mut(embd))
+    {
+        add_in_place(&mut h.values, out)?;
+    }
+    drop(attn_out);
+    // FFN: norm once per position, gate/up batched, SwiGLU, down batched.
+    let ffn_norm_w = model.read_f32_vector(&format!("{prefix}.ffn_norm.weight"), budget, cancel)?;
+    let mut ffn_normed = Vec::with_capacity(positions);
+    for h in &hidden {
+        ffn_normed.push(normalized_with(
+            &ffn_norm_w.values,
+            &h.values,
+            config,
+            budget,
+            &format!("{prefix}.ffn_norm.weight"),
+        )?);
+    }
+    let ffn_inputs: Vec<&[f32]> = ffn_normed.iter().map(|v| v.values.as_slice()).collect();
+    let mut gate_up = model
+        .matvec_multi_batch(
+            &[
+                &format!("{prefix}.ffn_gate.weight"),
+                &format!("{prefix}.ffn_up.weight"),
+            ],
+            &ffn_inputs,
+            budget,
+            cancel,
+        )?
+        .into_iter();
+    let mut gate_all = gate_up.next().ok_or("missing FFN gate projection")?;
+    let up_all = gate_up.next().ok_or("missing FFN up projection")?;
+    drop(gate_up);
+    drop(ffn_normed);
+    let ff = config.feed_forward;
+    if gate_all.values.len() != ff * positions || up_all.values.len() != ff * positions {
+        return Err("Qwen feed-forward width disagrees with metadata".into());
+    }
+    for p in 0..positions {
+        let gate = &mut gate_all.values[p * ff..(p + 1) * ff];
+        let up = &up_all.values[p * ff..(p + 1) * ff];
+        for (gate_value, up_value) in gate.iter_mut().zip(up) {
+            *gate_value = (*gate_value / (1.0 + (-*gate_value).exp())) * up_value;
+            if !gate_value.is_finite() {
+                return Err("non-finite SwiGLU activation".into());
+            }
+        }
+    }
+    drop(up_all);
+    let down_inputs: Vec<&[f32]> = gate_all
+        .values
+        .chunks_exact(ff)
+        .map(|slice| slice as &[f32])
+        .collect();
+    let mut down_all = model
+        .matvec_multi_batch(
+            &[&format!("{prefix}.ffn_down.weight")],
+            &down_inputs,
+            budget,
+            cancel,
+        )?
+        .into_iter()
+        .next()
+        .ok_or("missing FFN down projection")?;
+    drop(gate_all);
+    for (h, out) in hidden
+        .iter_mut()
+        .zip(down_all.values.chunks_exact_mut(embd))
+    {
+        add_in_place(&mut h.values, out)?;
+    }
+    drop(down_all);
+    let entries = keys
+        .into_iter()
+        .zip(values)
+        .zip(leases)
+        .map(|((key, value), lease)| LayerKv {
+            _key: key,
+            _value: value,
+            _lease: lease,
+        })
+        .collect();
+    Ok((hidden, entries, q_l2_first))
+}
+
 // Qwen's GPT-NeoX RoPE rotates corresponding elements in the two head halves.
 fn apply_rope(
     values: &mut [f32],
@@ -866,6 +1515,35 @@ fn attention<'a>(
     {
         return Err("cached KV width mismatch".into());
     }
+    let mut chain: Vec<(&[u16], &[u16])> = Vec::with_capacity(past.len() + 1);
+    for entry in past {
+        chain.push((&entry._key, &entry._value));
+    }
+    chain.push((key, value));
+    attention_chain(query, &chain, config, budget, cancel)
+}
+
+/// Causal attention over an ordered (key, value) chain — every entry is
+/// visited oldest-first, which is exactly the serial path's visit order.
+/// The batched layer forward passes the already-cached prefix followed by
+/// this batch's own prefix, so each position attends causally with
+/// bit-identical online-softmax arithmetic.
+fn attention_chain<'a>(
+    query: &[f32],
+    entries: &[(&[u16], &[u16])],
+    config: &QwenConfig,
+    budget: &'a BudgetTracker,
+    cancel: &AtomicBool,
+) -> Result<LeasedVector<'a>, String> {
+    if query.len() != config.q_width() || entries.is_empty() {
+        return Err("attention projection width mismatch".into());
+    }
+    if entries
+        .iter()
+        .any(|(k, v)| k.len() != config.kv_width() || v.len() != config.kv_width())
+    {
+        return Err("cached KV width mismatch".into());
+    }
     let mut output = LeasedVector::zeros(budget, Material::Activations, config.q_width())?;
     let repeat = config.heads / config.kv_heads;
     let scale = (config.head_dim as f32).sqrt().recip();
@@ -908,10 +1586,9 @@ fn attention<'a>(
             sum_exp = sum_exp * ms + vs;
             Ok(())
         };
-        for entry in past {
-            visit(&entry._key, &entry._value)?;
+        for &(key_bits, value_bits) in entries {
+            visit(key_bits, value_bits)?;
         }
-        visit(key, value)?;
         if !sum_exp.is_finite() || sum_exp <= 0.0 {
             return Err("invalid attention normalizer".into());
         }
@@ -932,11 +1609,23 @@ fn normalized<'a>(
     budget: &'a BudgetTracker,
     cancel: &AtomicBool,
 ) -> Result<LeasedVector<'a>, String> {
+    let weights = model.read_f32_vector(name, budget, cancel)?;
+    normalized_with(&weights.values, source, config, budget, name)
+}
+
+/// RMSNorm against already-read weights — the batched path loads the row
+/// once for every position instead of once per position. Identical math.
+fn normalized_with<'a>(
+    weights: &[f32],
+    source: &[f32],
+    config: &QwenConfig,
+    budget: &'a BudgetTracker,
+    name: &str,
+) -> Result<LeasedVector<'a>, String> {
     if source.len() != config.embedding {
         return Err("Qwen normalization width mismatch".into());
     }
-    let weights = model.read_f32_vector(name, budget, cancel)?;
-    if weights.values.len() != source.len() {
+    if weights.len() != source.len() {
         return Err(format!("{name}: normalization weight width mismatch"));
     }
     let mut output = LeasedVector::zeros(budget, Material::Activations, source.len())?;
@@ -945,7 +1634,7 @@ fn normalized<'a>(
     if !inverse.is_finite() {
         return Err("non-finite RMS normalization".into());
     }
-    for ((value, source), weight) in output.values.iter_mut().zip(source).zip(&weights.values) {
+    for ((value, source), weight) in output.values.iter_mut().zip(source).zip(weights) {
         *value = source * inverse * weight;
     }
     Ok(output)
@@ -969,6 +1658,16 @@ fn apply_head_norm(
     if weights.values.len() != config.head_dim {
         return Err(format!("{name}: head-norm weight width mismatch"));
     }
+    apply_head_norm_with(&weights.values, values, config)
+}
+
+/// Per-head RMSNorm against already-read weights — the batched path loads
+/// the `[head_dim]` row once for every position. Identical math.
+fn apply_head_norm_with(
+    weights: &[f32],
+    values: &mut [f32],
+    config: &QwenConfig,
+) -> Result<(), String> {
     for head in values.chunks_exact_mut(config.head_dim) {
         let mean_square =
             head.iter().map(|value| value * value).sum::<f32>() / config.head_dim as f32;
@@ -976,7 +1675,7 @@ fn apply_head_norm(
         if !inverse.is_finite() {
             return Err("non-finite head RMS normalization".into());
         }
-        for (value, weight) in head.iter_mut().zip(&weights.values) {
+        for (value, weight) in head.iter_mut().zip(weights) {
             *value = *value * inverse * weight;
         }
     }
@@ -996,6 +1695,19 @@ fn apply_bias(
         return Err(format!("{name}: projection width mismatch"));
     }
     add_in_place(values, &bias.values)
+}
+
+/// Batched-path variant: bias row read once for all positions.
+fn apply_bias_with(
+    bias: &[f32],
+    values: &mut [f32],
+    expected: usize,
+    name: &str,
+) -> Result<(), String> {
+    if values.len() != expected || bias.len() != expected {
+        return Err(format!("{name}: projection width mismatch"));
+    }
+    add_in_place(values, bias)
 }
 
 fn add_in_place(target: &mut [f32], source: &[f32]) -> Result<(), String> {
@@ -1149,6 +1861,36 @@ mod tests {
         assert!(vec_dot_f16(&x[..2], &y[..3]).is_err());
         let nonfinite = vec![f32_to_f16_bits(f32::INFINITY); 64];
         assert!(vec_dot_f16(&x, &nonfinite).is_err());
+    }
+
+    #[test]
+    fn spec_accept_emits_exactly_target_argmax_sequence() {
+        // Target argmax oracle: fixed table position -> token.
+        let table = |pos: usize| -> Result<usize, String> {
+            Ok(match pos {
+                10 => 41,
+                11 => 42,
+                12 => 43,
+                13 => 99,
+                _ => 7,
+            })
+        };
+        // All three proposals match: bonus token is target's own choice at 13.
+        let (n, emitted) = spec_accept(&[41, 42, 43], table, 10).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(emitted, vec![41, 42, 43, 99]);
+        // First proposal wrong: only the target's correction emits.
+        let (n, emitted) = spec_accept(&[55, 42, 43], table, 10).unwrap();
+        assert_eq!(n, 0);
+        assert_eq!(emitted, vec![41]);
+        // Mid-round miss: accepted prefix + target correction, nothing after.
+        let (n, emitted) = spec_accept(&[41, 77, 43], table, 10).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(emitted, vec![41, 42]);
+        // A single proposal always yields exactly one target token.
+        let (n, emitted) = spec_accept(&[41], table, 10).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(emitted, vec![41, 42]);
     }
 
     #[test]

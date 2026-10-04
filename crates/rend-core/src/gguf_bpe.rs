@@ -399,6 +399,24 @@ impl GgufBpe {
         self.spans.len()
     }
 
+    /// FNV-1a over the ordered token bytes — a stable identity check so a
+    /// draft model's token IDs can only drive a target whose vocabulary
+    /// decodes identically.
+    pub fn vocab_fingerprint(&self) -> u64 {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        let mut mix = |bytes: &[u8]| {
+            for &b in bytes {
+                hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        };
+        mix(&(self.spans.len() as u64).to_le_bytes());
+        for &(off, len) in &self.spans {
+            mix(&len.to_le_bytes());
+            mix(&self.arena[off as usize..(off + len) as usize]);
+        }
+        hash
+    }
+
     /// GGUF pad rows are stored as literal `[PAD{id}]` strings.
     pub fn is_padding(&self, id: u32) -> bool {
         match self.token_bytes(id) {

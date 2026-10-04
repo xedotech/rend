@@ -129,9 +129,11 @@ struct RowJob {
     tensors: Vec<TensorRows>,
     /// Cumulative row starts, same length as `tensors`.
     row_starts: Vec<usize>,
-    act: Option<std::sync::Arc<ActData>>,
-    /// Present only when the non-reference scalar dot is in use.
-    input: Option<std::sync::Arc<Vec<f32>>>,
+    /// Reference-quantized activations, one per position. Empty when the
+    /// non-reference scalar dot is in use.
+    acts: Vec<std::sync::Arc<ActData>>,
+    /// F32 inputs, one per position — present only for the scalar dot path.
+    inputs: Vec<std::sync::Arc<Vec<f32>>>,
     /// *const AtomicBool cancellation flag shared with the caller.
     cancel: SendPtr<AtomicBool>,
     flat_rows: usize,
@@ -331,20 +333,26 @@ impl RowJob {
                 .ensure_reader(reader)?
                 .bytes_at(row_offset, tr.row_bytes)?,
         };
-        let value = match &self.act {
-            Some(act) => dot_row_reference(encoded, tr.tensor.ggml_type, act)?,
-            None => dot_row(
-                encoded,
-                tr.tensor.ggml_type,
-                self.input
-                    .as_deref()
-                    .ok_or("row job missing input vector")?,
-            )?,
-        };
-        // SAFETY: (tensor, row) pairs are unique across chunks; buffers are
-        // alive for the job.
-        unsafe {
-            *(tr.out.0 as *mut f32).add(row) = value;
+        if !self.acts.is_empty() {
+            // A batch: the encoded row bytes are touched once and reused for
+            // every position while they are hot in cache.
+            for (position, act) in self.acts.iter().enumerate() {
+                let value = dot_row_reference(encoded, tr.tensor.ggml_type, act)?;
+                // SAFETY: (tensor, row, position) triples are unique across
+                // chunks; buffers are alive for the job. Output layout is
+                // position-major: out[position * rows + row].
+                unsafe {
+                    *(tr.out.0 as *mut f32).add(position * tr.rows + row) = value;
+                }
+            }
+            return Ok(());
+        }
+        for (position, input) in self.inputs.iter().enumerate() {
+            let value = dot_row(encoded, tr.tensor.ggml_type, input)?;
+            // SAFETY: same disjointness and layout as the activation path.
+            unsafe {
+                *(tr.out.0 as *mut f32).add(position * tr.rows + row) = value;
+            }
         }
         Ok(())
     }
@@ -523,20 +531,43 @@ impl WindowModel {
         budget: &'a BudgetTracker,
         cancel: &AtomicBool,
     ) -> Result<Vec<WindowOutput<'a>>, String> {
+        self.matvec_multi_batch(names, &[input], budget, cancel)
+    }
+
+    /// Batched variant of [`WindowModel::matvec_multi`]: `inputs` holds one
+    /// activation vector per position and every returned `LeasedVector` is
+    /// position-major `positions * rows` (`out[position * rows + row]`).
+    /// Each weight row is fetched once per job regardless of the position
+    /// count, so grouped positions amortize weight IO instead of repeating
+    /// it. Each (row, position) dot uses the same kernel and quantized
+    /// activation as a single-position call — results are bit-identical.
+    pub fn matvec_multi_batch<'a>(
+        &mut self,
+        names: &[&str],
+        inputs: &[&[f32]],
+        budget: &'a BudgetTracker,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<WindowOutput<'a>>, String> {
         if names.is_empty() {
             return Err("matvec group needs at least one tensor".into());
+        }
+        if inputs.is_empty() {
+            return Err("batched matvec needs at least one position".into());
         }
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled before tensor calculation".into());
         }
         let _matvec_timer = Instant::now();
         MATVEC_CALLS.fetch_add(names.len() as u64, Ordering::Relaxed);
+        let positions = inputs.len();
         let mut tensors = Vec::with_capacity(names.len());
         let mut types = Vec::with_capacity(names.len());
         for name in names {
             let tensor = self.tensor(name)?.clone();
             let (columns, _rows, _row_bytes) = shape(&tensor)?;
-            check_input(input, columns, name)?;
+            for input in inputs {
+                check_input(input, columns, name)?;
+            }
             types.push(tensor.ggml_type);
             tensors.push(tensor);
         }
@@ -544,21 +575,35 @@ impl WindowModel {
         // members individually instead (identical math, just slower).
         if self.reference_activation_rounding
             && !(types.iter().all(|t| matches!(t, 2 | 6 | 7 | 8 | 20))
-                || types.iter().all(|t| matches!(t, 12 | 13)))
+                || types.iter().all(|t| matches!(t, 11..=14)))
             && names.len() > 1
         {
-            return names
-                .iter()
-                .map(|name| self.matvec(name, input, budget, cancel))
-                .collect();
+            let mut grouped = Vec::with_capacity(names.len());
+            for name in names {
+                grouped.push(
+                    self.matvec_multi_batch(&[name], inputs, budget, cancel)?
+                        .into_iter()
+                        .next()
+                        .ok_or("matvec produced no output")?,
+                );
+            }
+            return Ok(grouped);
         }
-        let (act, _act_lease) =
-            if self.reference_activation_rounding && types.iter().all(|&t| t != 0) {
+        let mut acts = Vec::with_capacity(positions);
+        let mut act_leases = Vec::with_capacity(positions);
+        if self.reference_activation_rounding && types.iter().all(|&t| t != 0) {
+            for input in inputs {
                 let (data, lease) = quantize_activation_union(input, &types, budget)?;
-                (Some(std::sync::Arc::new(data)), Some(lease))
-            } else {
-                (None, None)
-            };
+                acts.push(std::sync::Arc::new(data));
+                act_leases.push(lease);
+            }
+        }
+        let mut owned_inputs = Vec::new();
+        if acts.is_empty() {
+            for input in inputs {
+                owned_inputs.push(std::sync::Arc::new(input.to_vec()));
+            }
+        }
         let mut tensor_rows = Vec::with_capacity(tensors.len());
         let mut row_starts = Vec::with_capacity(tensors.len());
         let mut outputs = Vec::with_capacity(tensors.len());
@@ -568,11 +613,14 @@ impl WindowModel {
         for tensor in &tensors {
             let (cols, rows, row_bytes) = shape(tensor)?;
             columns = cols;
-            let output_bytes = rows.checked_mul(4).ok_or("output size overflow")?;
+            let output_bytes = rows
+                .checked_mul(positions)
+                .and_then(|elements| elements.checked_mul(4))
+                .ok_or("output size overflow")?;
             let lease = budget
                 .try_admit(Material::Activations, output_bytes as u64)
                 .map_err(|e| format!("output admission rejected: {e:?}"))?;
-            let mut out = vec![0_f32; rows];
+            let mut out = vec![0_f32; rows * positions];
             tensor_rows.push(TensorRows {
                 tensor: tensor.clone(),
                 row_bytes,
@@ -608,12 +656,8 @@ impl WindowModel {
                 file_bytes: self.index.file_bytes,
                 tensors: tensor_rows,
                 row_starts,
-                act: act.clone(),
-                input: if act.is_none() {
-                    Some(std::sync::Arc::new(input.to_vec()))
-                } else {
-                    None
-                },
+                acts,
+                inputs: owned_inputs,
                 cancel: SendPtr(cancel as *const AtomicBool),
                 flat_rows,
                 chunk_rows,
@@ -633,18 +677,26 @@ impl WindowModel {
                         Some(m) => map_slice(m, row_offset, tr.row_bytes)?,
                         None => self.reader.bytes_at(row_offset, tr.row_bytes)?,
                     };
-                    // SAFETY: outputs were allocated above and stay alive;
-                    // each row index is unique.
-                    unsafe {
-                        *(tr.out.0 as *mut f32).add(row) = match &act {
-                            Some(act) => dot_row_reference(encoded, tr.tensor.ggml_type, act)?,
-                            None => dot_row(encoded, tr.tensor.ggml_type, input)?,
-                        };
+                    for (position, act) in acts.iter().enumerate() {
+                        // SAFETY: outputs were allocated above and stay
+                        // alive; each (row, position) index is unique.
+                        unsafe {
+                            *(tr.out.0 as *mut f32).add(position * tr.rows + row) =
+                                dot_row_reference(encoded, tr.tensor.ggml_type, act)?;
+                        }
+                    }
+                    for (position, input) in owned_inputs.iter().enumerate() {
+                        // SAFETY: same disjointness as the activation path.
+                        unsafe {
+                            *(tr.out.0 as *mut f32).add(position * tr.rows + row) =
+                                dot_row(encoded, tr.tensor.ggml_type, input)?;
+                        }
                     }
                 }
             }
         }
         MATVEC_NANOS.fetch_add(_matvec_timer.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        drop(act_leases);
         Ok(outputs
             .into_iter()
             .zip(leases)

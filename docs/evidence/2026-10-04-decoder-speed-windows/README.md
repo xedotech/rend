@@ -227,3 +227,100 @@ Regression re-verified after the 4B checks (no code changed):
 Qwen2.5-0.5B still emits `[9707, 0, 2585, 646, 358, 1492, 498, 3351,
 30, 151645]`; Qwen3-1.7B still emits `[151667, 198, 32313, 11, 279,
 1196, 1053, 330, …]`; `cargo test -p rend-core` 48/48 green.
+
+## Follow-up 3: batched prompt prefill + greedy speculative decoding
+
+Two ordered speed mechanisms, measured on the same machine.
+
+### Phase 1 — tiled batch prefill (`matvec_multi_batch`)
+
+Prompt positions now run in tiles (cap 32, `REND_PREFILL_TILE` override;
+the tile shrinks toward size 1 under tight owner budgets — the 1 MiB
+Qwen2.5-0.5B regression still passes at 852,976 B peak). Each tile runs
+one grouped matvec per tensor set across all positions: the row pool's
+flat job space iterates rows with positions innermost, so encoded row
+bytes are decoded once per tile instead of once per position, and each
+position's activation is quantized once per tensor group. Causal
+attention is preserved by computing all K/V first, then attending each
+position against past KV plus the in-batch prefix — identical visit
+order, identical f16 rounding, bit-identical logits.
+
+Same-prompt A/B (`REND_PREFILL_TILE=1` = per-position serial schedule
+from the same binary):
+
+| model | serial prompt | batched prompt | token IDs |
+|-------|---------------|----------------|-----------|
+| Qwen2.5-0.5B Q3_K_M, 10-token templated `Say hi` | 1.027 s (9.74 tok/s) | 0.784 s (12.8 tok/s) | identical `[9707, 0, 2585, …]` |
+| Qwen3-1.7B Q3_K_M, 10-token templated `Say hi` | 2.370 s (4.22 tok/s) | 1.860 s (5.38 tok/s) | identical `[151667, 198, …]` |
+| Qwen3-4B Q4_K_M, 44-token raw prompt | 36.887 s (1.19 tok/s), 12,860 matvec calls | 25.953 s (1.70 tok/s), 2,276 matvec calls | identical `[576, 5662, 572, 264, 882, 5662, 13, 576]` |
+
+Honest read: **~1.3–1.4× prefill speedup, decode unchanged.** The win is
+dispatch and shared activation quantization, not weight IO — mmap keeps
+pages warm, so this host is compute-bound and batching cannot amortize
+the dominant SIMD dot work. Single runs; page-residency variance
+applies as before.
+
+### Phase 2 — greedy speculative decoding (`--draft-model`, `--draft-k`)
+
+`generate_greedy_speculative` co-resides a draft + target session on one
+shared `BudgetTracker`. Per round: the draft catches up on any emitted
+token it has not consumed (serial `step`s), proposes up to K tokens, and
+the target verifies in ONE `prefill_positions` batch whose input is the
+not-yet-consumed emitted tail plus the proposals — the tail's hidden
+state yields the prediction for the first proposal position, so no
+stale-logits vector is carried between rounds. Acceptance is
+`spec_accept`: longest prefix where the target argmax equals the
+proposal; a mismatch emits the target's own choice (the correction), a
+full match also emits the bonus argmax — every emitted token is a target
+argmax, so output is identical to sequential greedy **by construction**.
+Rejected positions are unwound with `truncate_kv` on both sessions
+(position resyncs to the real KV length). Vocab compatibility is gated
+by `GgufBpe::vocab_fingerprint` (FNV-1a over ordered token bytes): a
+Qwen2.5-0.5B draft vs a Qwen3 target is refused (`1c16172a…` vs
+`6cf94d60…`); Qwen3-1.7B and the freshly fetched official
+Qwen3-0.6B-Q8_0 (639,446,688 B, huggingface.co/Qwen/Qwen3-0.6B-GGUF)
+both match the 4B (`6cf94d60…`).
+
+Correctness on `--raw` prompt `The quick brown fox jumps over the lazy
+dog. Meanwhile, in a distant city,` `--max-tokens 16`: emitted IDs
+`[264, 4428, 17133, 374, 1483, 304, 264, 2155, 2266, 13, 2585, 1558,
+279, 17133, 330, 1782]` — **bit-identical under sequential, 1.7B-draft,
+and 0.6B-draft runs, and the text is identical to llama.cpp's**.
+
+Speed — measured negative result on this pairing/host:
+
+| pairing | decode tok/s | accepted | verdict |
+|---------|--------------|----------|---------|
+| sequential target only | 0.96 | — | baseline |
+| 1.7B draft, k=4 | 0.27 | 9/28 (1.29/round) | ~3.5× slower |
+| 0.6B draft, k=4 | 0.30 | 6/40 (0.60/round) | ~3× slower |
+
+Why it loses here, structurally: the verify batch saves weight re-reads
+but not compute — rows×positions work equals K+1 serial forwards of
+SIMD dots, and this host is compute-bound (mmap keeps pages warm).
+Draft steps cost ~0.2–0.5× a target step each and K of them serialize
+per round, while low acceptance (15–32% — a small model rarely predicts
+the 4B's greedy choice verbatim) yields ~1.6–2.3 emitted tokens per
+round against ~2–3 target-equivalents of work. Speculation pays only
+when acceptance is high *and* decode is weight-IO-bound (e.g., a target
+far exceeding resident RAM) — neither holds for page-cached Q4_K models
+on this machine. The mechanism is correct and stays behind explicit
+flags; default behavior is unchanged sequential decode.
+
+llama.cpp b11160 reference, same 4B model/prompt: prompt eval 22.5 s /
+17 tok, decode **5.38 tok/s** — Rend decode remains ~5.6× slower than
+the engine (the gap that motivates batching work generally), while
+Rend's batched prompt throughput (1.29 tok/s) exceeds the engine's
+single-prompt eval on this box (0.76 tok/s — dominated by fixed setup
+on a 17-token prompt, not a like-for-like steady-state claim).
+
+Budget honesty: both sessions admit into the same tracker — spec runs
+peaked at 11.97–12.23 MB owner (draft+target KV both counted); under
+`--budget-mib 8` with the 17-token prompt, the verify-batch output
+admission was denied (`requested: 3,038,720, available: 2,607,288`),
+the CLI printed an explicit warning, and the run fell back to
+sequential decoding producing the correct token prefix — no silent
+bypass, no partial state carried into the fallback.
+
+`cargo test -p rend-core`: 49/49 green including the new `spec_accept`
+acceptance-math tests. `cargo fmt --check` clean; `cargo clippy` clean.
