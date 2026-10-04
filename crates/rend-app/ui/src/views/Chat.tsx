@@ -116,13 +116,36 @@ function Hero() {
 
 const engineName = (role: Turn["role"]) => (role === "external" ? "llama.cpp" : "Rend engine");
 
+/** Reasoning models (Qwen3) write `<think>…</think>` before the answer. */
+function splitThinking(text: string): { thinking: string | null; answer: string; done: boolean } {
+  const start = text.indexOf("<think>");
+  if (start === -1 || text.slice(0, start).trim()) return { thinking: null, answer: text, done: true };
+  const end = text.indexOf("</think>", start);
+  if (end === -1) return { thinking: text.slice(start + 7).trim(), answer: "", done: false };
+  return { thinking: text.slice(start + 7, end).trim(), answer: text.slice(end + 8).trim(), done: true };
+}
+
+function Thinking({ text }: { text: string }) {
+  return (
+    <details className="group/think text-[13px] text-text-3">
+      <summary className="cursor-default list-none select-none hover:text-text-2">Thinking ›</summary>
+      <div className="selectable mt-2 whitespace-pre-wrap border-l border-line-2 pl-3 leading-[1.6]">{text}</div>
+    </details>
+  );
+}
+
 function Answer({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
   const toast = useUI((s) => s.toast);
   // Stopping is the user's choice, not an error.
   const stopped = turn.failed && turn.meta === "Answer stopped.";
+  const { thinking, answer, done } = splitThinking(turn.text);
   return (
     <div className="group flex flex-col gap-2.5">
-      {turn.text && <div className="selectable whitespace-pre-wrap text-[14.5px] leading-[1.65]">{turn.text}</div>}
+      {thinking && <Thinking text={thinking} />}
+      {answer && <div className="selectable whitespace-pre-wrap text-[14.5px] leading-[1.65]">{answer}</div>}
+      {thinking && !done && !turn.failed && (
+        <div className="text-[13px] text-text-2">The model was still thinking when it reached the answer length. Raise Answer length in Settings, or ask again.</div>
+      )}
       <div className={cx("flex flex-wrap items-center gap-x-3.5 gap-y-1 font-mono text-[11.5px]", turn.failed && !stopped ? "text-bad" : "text-text-3")}>
         <span className={turn.failed ? "text-text-3" : undefined}>{engineName(turn.role)}</span>
         {turn.meta.split(" · ").map((part) => (
@@ -130,7 +153,7 @@ function Answer({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
         ))}
         <span className="flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
           {turn.text && (
-            <IconButton label="Copy answer" className="h-6 w-6" onClick={() => void navigator.clipboard.writeText(turn.text).then(() => toast("Copied"))}>
+            <IconButton label="Copy answer" className="h-6 w-6" onClick={() => void navigator.clipboard.writeText(answer || turn.text).then(() => toast("Copied"))}>
               <Copy size={13} />
             </IconButton>
           )}
@@ -301,9 +324,11 @@ export function ChatView() {
               )}
               {runningHere && (
                 <div className="rise flex flex-col gap-2">
-                  {live?.text ? (
+                  {live?.text && !splitThinking(live.text).done ? (
+                    <span className="shimmer text-[13px]">Thinking…</span>
+                  ) : live?.text ? (
                     <div className="selectable whitespace-pre-wrap text-[14.5px] leading-[1.65]">
-                      {live.text}
+                      {splitThinking(live.text).answer}
                       <span className="caret ml-0.5 inline-block h-[15px] w-[7px] translate-y-[2px] bg-text" />
                     </div>
                   ) : (
