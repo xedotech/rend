@@ -118,6 +118,21 @@ function Detail({ record, index }: { record: ProofRecord; index: number }) {
           </dl>
         </>
       )}
+      {record.external && (
+        <div className="rounded-lg border border-line px-4 py-3">
+          <div className="text-[12.5px] font-medium">
+            {record.external.engine} under the same {record.limit_mib} MiB limit
+          </div>
+          <div className="mt-1 text-[12.5px] leading-relaxed text-text-2">
+            {record.external.completed
+              ? `Finished — whole-process peak ${bytes(record.external.process_peak ?? 0)}.`
+              : `Couldn't run inside it — ${record.external.detail}.`}
+            {!record.external.completed && record.external.process_peak !== null
+              ? ` It had committed ${bytes(record.external.process_peak)} when Windows stopped it.`
+              : ""}
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <Button onClick={() => void copy()}>Copy summary</Button>
         <Button onClick={() => void report()}>Save report</Button>

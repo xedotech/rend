@@ -266,6 +266,102 @@ mod windows {
     }
 }
 
+/// Windows Silent Boost: the OS-level assist that is real and reversible —
+/// switching the active power plan. `start` saves the current scheme GUID
+/// to a state file and activates High performance; `stop` restores the saved
+/// scheme. The mechanism is `PowerSetActiveScheme`, the same call Control
+/// Panel makes — no driver, no registry surgery, no persistence beyond the
+/// one state file the user can delete. `bench` measures a fixed CPU probe
+/// OFF vs ON and reports the ratio, whatever it is. The FFI lives in
+/// `diagnose::windows` so one declaration serves read and write paths.
+#[cfg(windows)]
+use crate::diagnose::windows::{active_scheme_guid, scheme_label, set_scheme_guid, Guid};
+
+#[cfg(windows)]
+const SCHEME_HIGH_PERFORMANCE: Guid = Guid::new(
+    0x8c5e7fda,
+    0xe8bf,
+    0x4a96,
+    [0x9a, 0x85, 0xa6, 0xe2, 0x3a, 0x8c, 0x63, 0x5c],
+);
+
+/// What the power-plan assist reports back.
+#[cfg(windows)]
+pub struct BoostInfo {
+    /// True when a boost state file exists — meaning *we* switched the plan
+    /// and `stop` has a scheme to restore, not just "High performance is on".
+    pub boost_active: bool,
+    /// Label of the scheme active right now.
+    pub scheme: &'static str,
+}
+
+#[cfg(windows)]
+pub fn boost_status(state: &Path) -> BoostInfo {
+    BoostInfo {
+        boost_active: state.is_file(),
+        scheme: active_scheme_guid()
+            .map(|g| scheme_label(&g))
+            .unwrap_or("unknown"),
+    }
+}
+
+/// Records the restore point, then switches to High performance. The file
+/// is written *before* the switch so a failed write can never leave the
+/// plan changed with no marker; a failed switch removes the marker again.
+/// Errors loudly when the scheme does not exist on this Windows install.
+#[cfg(windows)]
+pub fn boost_begin(state: &Path) -> Result<String, String> {
+    let current = active_scheme_guid().ok_or("Windows refused to name the active power plan")?;
+    if state.is_file() {
+        return Err("Silent Boost is already on — run `stop` first if it looks wrong".into());
+    }
+    if let Some(dir) = state.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("could not create the state folder: {e}"))?;
+    }
+    std::fs::write(state, current.render())
+        .map_err(|e| format!("could not save the restore point: {e}"))?;
+    if let Err(code) = set_scheme_guid(&SCHEME_HIGH_PERFORMANCE) {
+        let _ = std::fs::remove_file(state);
+        return Err(format!("Windows could not switch to High performance (error {code}); no such plan may exist on this install"));
+    }
+    Ok(format!(
+        "on: power plan {} → high_performance (restore point saved)",
+        scheme_label(&current)
+    ))
+}
+
+/// Restores the scheme saved by `boost_begin`. Missing state with a
+/// non-default plan is reported, not silently "fixed".
+#[cfg(windows)]
+pub fn boost_end(state: &Path) -> Result<String, String> {
+    let saved = std::fs::read_to_string(state).map_err(|_| {
+        "no restore point saved — Silent Boost was not switched on by Rend".to_string()
+    })?;
+    let guid = Guid::parse(&saved).ok_or_else(|| "saved power plan is unreadable".to_string())?;
+    set_scheme_guid(&guid)
+        .map_err(|code| format!("Windows refused to restore the plan (error {code})"))?;
+    let _ = std::fs::remove_file(state);
+    Ok(format!(
+        "off: power plan restored to {}",
+        scheme_label(&guid)
+    ))
+}
+
+/// A fixed CPU-bound probe — wall seconds for `iters` rounds of dependent
+/// floating-point work. Single-threaded on purpose: power plans move a
+/// laptop's clock ceiling, which shows up per-core, not across threads.
+#[cfg(windows)]
+pub fn cpu_probe_seconds(iters: u32) -> f64 {
+    let mut acc = 0.5_f64;
+    let start = Instant::now();
+    for i in 0..iters {
+        acc = (acc * 1.0000001 + (i as f64).sqrt() * 1e-9).sin().abs() + 0.25;
+    }
+    std::hint::black_box(acc);
+    start.elapsed().as_secs_f64()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

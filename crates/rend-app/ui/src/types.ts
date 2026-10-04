@@ -19,6 +19,14 @@ export interface Session {
   turns: Turn[];
 }
 
+export interface ExternalCapRun {
+  engine: string;
+  completed: boolean;
+  process_peak: number | null;
+  seconds: number;
+  detail: string;
+}
+
 export interface ProofRecord {
   when: number;
   limit_mib: number;
@@ -37,6 +45,7 @@ export interface ProofRecord {
   model_sha256: string;
   machine: string;
   detail: string;
+  external: ExternalCapRun | null;
 }
 
 export interface Saved {

@@ -3,7 +3,7 @@
 //! Windows applies a Job Object commit cap through `rend-cli perf-launch`;
 //! elsewhere only Rend's own budget count is available, and the result says so.
 
-use crate::store::{Outcome, ProofRecord};
+use crate::store::{ExternalCapRun, Outcome, ProofRecord};
 use crate::system;
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -31,13 +31,18 @@ pub struct ProofJob {
     pub cancel: Arc<AtomicBool>,
 }
 
-pub fn start(model: PathBuf, limit_mib: u32, machine: String) -> ProofJob {
+pub fn start(
+    model: PathBuf,
+    limit_mib: u32,
+    machine: String,
+    external_engine: Option<PathBuf>,
+) -> ProofJob {
     let (tx, rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let cancel = cancel.clone();
         thread::spawn(move || {
-            let record = run(&model, limit_mib, machine, &tx, &cancel);
+            let record = run(&model, limit_mib, machine, external_engine, &tx, &cancel);
             let _ = tx.send(ProofEvent::Done(Box::new(record)));
         });
     }
@@ -48,6 +53,7 @@ fn run(
     model: &Path,
     limit_mib: u32,
     machine: String,
+    external_engine: Option<PathBuf>,
     tx: &Sender<ProofEvent>,
     cancel: &AtomicBool,
 ) -> ProofRecord {
@@ -76,6 +82,7 @@ fn run(
         model_sha256: String::new(),
         machine,
         detail: String::new(),
+        external: None,
     };
     let _ = tx.send(ProofEvent::Stage("Fingerprinting the model file…".into()));
     match sha256_file(model, cancel) {
@@ -167,7 +174,117 @@ fn run(
     let (outcome, detail) = classify(status.success(), record.enforced, stats.is_some(), &err);
     record.outcome = outcome;
     record.detail = detail;
+    // The honest comparison: the installed external engine attempts the same
+    // prompt under the identical kernel cap. Whatever happens is recorded.
+    #[cfg(windows)]
+    if !cancel.load(Ordering::Relaxed) {
+        if let Some(engine) = external_engine.as_ref().filter(|p| p.is_file()) {
+            record.external = Some(external_capped_run(
+                engine, &cli, model, limit_mib, tx, cancel,
+            ));
+        }
+    }
     record
+}
+
+/// Runs the installed external engine under the same Job Object commit cap
+/// and prompt, recording completion or the cap stopping it — both are data.
+#[cfg(windows)]
+fn external_capped_run(
+    engine: &Path,
+    cli: &Path,
+    model: &Path,
+    limit_mib: u32,
+    tx: &Sender<ProofEvent>,
+    cancel: &AtomicBool,
+) -> ExternalCapRun {
+    let limit = limit_mib.to_string();
+    let model_arg = model.display().to_string();
+    let engine_arg = engine.display().to_string();
+    let tokens = TOKENS.to_string();
+    let _ = tx.send(ProofEvent::Stage(format!(
+        "Trying the same {limit_mib} MiB limit on the installed llama.cpp engine…"
+    )));
+    let mut command = Command::new(cli);
+    command
+        .args([
+            "perf-launch",
+            "--cap-mib",
+            &limit,
+            "--",
+            &engine_arg,
+            "-m",
+            &model_arg,
+            "-p",
+            PROMPT,
+            "-c",
+            "512",
+            "-b",
+            "32",
+            "-n",
+            &tokens,
+            "--temp",
+            "0",
+            "--single-turn",
+            "--no-display-prompt",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    system::hide_console(&mut command);
+    let mut result = ExternalCapRun {
+        engine: "llama.cpp".into(),
+        completed: false,
+        process_peak: None,
+        seconds: 0.0,
+        detail: String::new(),
+    };
+    let started = std::time::Instant::now();
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            result.detail = format!("couldn't start: {error}");
+            return result;
+        }
+    };
+    // Both pipes are drained so a full buffer can't stall the child.
+    let stderr = child.stderr.take().map(reader);
+    let _stdout = child.stdout.take().map(reader);
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            result.detail = "you stopped the test".into();
+            return result;
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(100)),
+            Err(error) => {
+                result.detail = format!("couldn't watch the process: {error}");
+                return result;
+            }
+        }
+    };
+    let err = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
+    result.seconds = started.elapsed().as_secs_f64();
+    result.process_peak = parse_kernel_peak(&err);
+    result.completed = status.success();
+    if !result.completed {
+        // The engine's own error line is the honest detail; fall back to the
+        // cap marker when it died without explaining itself.
+        result.detail = err
+            .lines()
+            .map(str::trim)
+            .rfind(|l| {
+                !l.is_empty()
+                    && !l.starts_with("rend")
+                    && (l.to_lowercase().contains("error") || l.contains("unable to"))
+            })
+            .map(str::to_owned)
+            .unwrap_or_else(|| "the memory limit stopped it".into());
+    }
+    result
 }
 
 fn reader<R: Read + Send + 'static>(mut source: R) -> thread::JoinHandle<String> {
@@ -314,6 +431,32 @@ pub fn summary(record: &ProofRecord) -> String {
         "Prompt: \"{PROMPT}\", {} tokens in {:.1} s",
         record.tokens, record.seconds
     ));
+    if let Some(external) = &record.external {
+        let line = if external.completed {
+            match external.process_peak {
+                Some(peak) => format!(
+                    "{} under the same limit: finished, whole-process peak {}",
+                    external.engine,
+                    crate::format::bytes(peak)
+                ),
+                None => format!("{} under the same limit: finished", external.engine),
+            }
+        } else {
+            match external.process_peak {
+                Some(peak) => format!(
+                    "{} under the same limit: stopped by it ({}) — peak {}",
+                    external.engine,
+                    external.detail,
+                    crate::format::bytes(peak)
+                ),
+                None => format!(
+                    "{} under the same limit: stopped by it ({})",
+                    external.engine, external.detail
+                ),
+            }
+        };
+        lines.push(line);
+    }
     lines.push(format!("Machine: {}", record.machine));
     lines.join("\n")
 }

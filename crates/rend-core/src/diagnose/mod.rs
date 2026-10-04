@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 #[cfg(not(windows))]
 mod other;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 
 const GIB: u64 = 1 << 30;
 

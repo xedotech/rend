@@ -714,6 +714,7 @@ fn perf_launch(args: &[String]) -> Result<(), String> {
 fn state_path() -> PathBuf {
     paths::state_dir().join("boost.pid")
 }
+#[cfg(not(windows))]
 fn boost_active(state: &Path) -> bool {
     fs::read_to_string(state)
         .ok()
@@ -724,60 +725,91 @@ fn boost(args: &[String]) -> Result<(), String> {
     let state = state_path();
     match args.first().map(String::as_str) {
         Some("status") => {
-            let active = boost_active(&state);
-            if active {
-                let stats =
-                    fs::read_to_string(state.with_extension("stats")).unwrap_or_else(|_| {
-                        "advised_total=unknown\nwatched_file_advised=unknown".into()
-                    });
-                let advised = stats
-                    .lines()
-                    .find_map(|line| line.strip_prefix("advised_total="))
-                    .unwrap_or("unknown");
-                let watched = stats
-                    .lines()
-                    .find_map(|line| line.strip_prefix("watched_file_advised="))
-                    .unwrap_or("unknown");
-                println!("ON: opt-in daemon PID is present; advisory calls: {advised}; watched file advised: {watched}");
-            } else {
-                println!("OFF: no active daemon observed");
+            // Windows Silent Boost is the power-plan assist, not the Linux
+            // read-ahead daemon — different mechanism, same command, both
+            // report exactly what they changed.
+            #[cfg(windows)]
+            {
+                let info = genperf::boost_status(&state.with_extension("winplan"));
+                let state_text = if info.boost_active {
+                    "ON: Rend switched the power plan (restore point saved)"
+                } else {
+                    "OFF: Rend has not switched the power plan"
+                };
+                println!("{state_text}; active plan: {}", info.scheme);
+                Ok(())
             }
-            Ok(())
+            #[cfg(not(windows))]
+            {
+                let active = boost_active(&state);
+                if active {
+                    let stats =
+                        fs::read_to_string(state.with_extension("stats")).unwrap_or_else(|_| {
+                            "advised_total=unknown\nwatched_file_advised=unknown".into()
+                        });
+                    let advised = stats
+                        .lines()
+                        .find_map(|line| line.strip_prefix("advised_total="))
+                        .unwrap_or("unknown");
+                    let watched = stats
+                        .lines()
+                        .find_map(|line| line.strip_prefix("watched_file_advised="))
+                        .unwrap_or("unknown");
+                    println!("ON: opt-in daemon PID is present; advisory calls: {advised}; watched file advised: {watched}");
+                } else {
+                    println!("OFF: no active daemon observed");
+                }
+                Ok(())
+            }
         }
         Some("start") => {
-            if !cfg!(target_os = "linux") {
-                return Err("Silent Boost daemon is currently implemented for Linux only".into());
+            #[cfg(windows)]
+            return genperf::boost_begin(&state.with_extension("winplan"))
+                .map(|msg| println!("Silent Boost {msg}"));
+            #[cfg(not(windows))]
+            {
+                if !cfg!(target_os = "linux") {
+                    return Err(
+                        "Silent Boost daemon is currently implemented for Linux only".into(),
+                    );
+                }
+                if boost_active(&state) {
+                    return Err("boost already running".into());
+                }
+                if state.exists() {
+                    fs::remove_file(&state).map_err(|e| e.to_string())?;
+                }
+                let exe = env::current_exe().map_err(|e| e.to_string())?;
+                let mut command = Command::new(exe);
+                command.args(["silent-boost", "_run"]);
+                if let Some(dir) = opt(args, "--watch-dir")? {
+                    command.args(["--watch-dir", dir]);
+                }
+                if let Some(file) = opt(args, "--watch-file")? {
+                    command.args(["--watch-file", file]);
+                }
+                command
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+                println!("Silent Boost requested (opt-in). Check `rend silent-boost status`.");
+                Ok(())
             }
-            if boost_active(&state) {
-                return Err("boost already running".into());
-            }
-            if state.exists() {
-                fs::remove_file(&state).map_err(|e| e.to_string())?;
-            }
-            let exe = env::current_exe().map_err(|e| e.to_string())?;
-            let mut command = Command::new(exe);
-            command.args(["silent-boost", "_run"]);
-            if let Some(dir) = opt(args, "--watch-dir")? {
-                command.args(["--watch-dir", dir]);
-            }
-            if let Some(file) = opt(args, "--watch-file")? {
-                command.args(["--watch-file", file]);
-            }
-            command
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| e.to_string())?;
-            println!("Silent Boost requested (opt-in). Check `rend silent-boost status`.");
-            Ok(())
         }
         Some("stop") => {
-            if state.exists() {
-                fs::remove_file(state).map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            return genperf::boost_end(&state.with_extension("winplan"))
+                .map(|msg| println!("Silent Boost {msg}"));
+            #[cfg(not(windows))]
+            {
+                if state.exists() {
+                    fs::remove_file(state).map_err(|e| e.to_string())?;
+                }
+                println!("Silent Boost stop requested.");
+                Ok(())
             }
-            println!("Silent Boost stop requested.");
-            Ok(())
         }
         Some("_run") => {
             let watch = [opt(args, "--watch-file")?, opt(args, "--watch-dir")?]
@@ -788,23 +820,65 @@ fn boost(args: &[String]) -> Result<(), String> {
             silent_boost::run(&watch, &state, false).map_err(|e| e.to_string())
         }
         Some("bench") => {
-            let file = opt(args, "--file")?.ok_or(
-                "bench needs --file PATH (photo/IDE multi-file presets need target fixtures)",
-            )?;
-            let script =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/silent-boost-ab.sh");
-            if !script.exists() {
-                return Err("benchmark script was not packaged".into());
-            }
-            let status = Command::new("sh")
-                .arg(script)
-                .arg(file)
-                .status()
-                .map_err(|e| e.to_string())?;
-            if status.success() {
+            #[cfg(windows)]
+            {
+                // OFF/ON around the real switch: a fixed single-threaded CPU
+                // probe timed under the current plan, then under High
+                // performance, then the plan is restored — whatever the
+                // numbers say is printed, including "no reliable gain".
+                let winstate = state.with_extension("winplan");
+                const PROBE_ITERS: u32 = 60_000_000;
+                let before = genperf::boost_status(&winstate).scheme;
+                let off = genperf::cpu_probe_seconds(PROBE_ITERS);
+                if let Err(e) = genperf::boost_begin(&winstate) {
+                    return Err(format!(
+                        "probe OFF ({before}): {off:.3}s; could not switch plan to measure ON: {e}"
+                    ));
+                }
+                let on = genperf::cpu_probe_seconds(PROBE_ITERS);
+                let restore = genperf::boost_end(&winstate);
+                let after = genperf::boost_status(&winstate).scheme;
+                let ratio = off / on.max(1e-9);
+                println!(
+                    "Silent Boost bench (one pass, wall seconds): OFF ({before}) {off:.3}s → ON (high_performance) {on:.3}s → {ratio:.3}×"
+                );
+                if let Err(e) = restore {
+                    return Err(format!(
+                        "probe ran, but the power plan could not be restored: {e}"
+                    ));
+                }
+                if (0.95..=1.05).contains(&ratio) {
+                    println!("verdict: no reliable gain on this PC — probe spread exceeds the difference");
+                } else if ratio > 1.05 {
+                    println!(
+                        "verdict: {ratio:.3}× faster under high_performance on this single probe"
+                    );
+                } else {
+                    println!("verdict: probe was {ratio:.3}× — slower under high_performance; recorded as measured");
+                }
+                println!("plan restored to: {after}");
                 Ok(())
-            } else {
-                Err(format!("bench exited {status}"))
+            }
+            #[cfg(not(windows))]
+            {
+                let file = opt(args, "--file")?.ok_or(
+                    "bench needs --file PATH (photo/IDE multi-file presets need target fixtures)",
+                )?;
+                let script =
+                    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/silent-boost-ab.sh");
+                if !script.exists() {
+                    return Err("benchmark script was not packaged".into());
+                }
+                let status = Command::new("sh")
+                    .arg(script)
+                    .arg(file)
+                    .status()
+                    .map_err(|e| e.to_string())?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("bench exited {status}"))
+                }
             }
         }
         _ => Err("usage: rend silent-boost start|stop|status|bench [--watch-dir DIR]".into()),

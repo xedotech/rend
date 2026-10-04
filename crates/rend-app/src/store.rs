@@ -70,6 +70,23 @@ pub enum Outcome {
     Failed,
 }
 
+/// The installed external engine's attempt under the same memory limit.
+/// `None` when no external engine is set up or the platform cannot enforce
+/// the cap. `completed` is false when the kernel cap stopped it — that is
+/// the honest comparison, not a bug.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExternalCapRun {
+    pub engine: String,
+    pub completed: bool,
+    /// Kernel-measured whole-process peak commit, when the run happened
+    /// inside a Job Object.
+    pub process_peak: Option<u64>,
+    pub seconds: f64,
+    /// Short reason line — e.g. the engine's own allocation error.
+    pub detail: String,
+}
+
 /// One live Proof run, kept for history and for the saved report.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -94,6 +111,8 @@ pub struct ProofRecord {
     pub model_sha256: String,
     pub machine: String,
     pub detail: String,
+    /// The external engine under the identical limit, for comparison.
+    pub external: Option<ExternalCapRun>,
 }
 
 impl ProofRecord {
@@ -116,6 +135,10 @@ pub struct Saved {
     pub models_dir: String,
     pub reports_dir: String,
     pub engine: EngineChoice,
+    /// True only when the user picked an engine themselves. An engine
+    /// install may switch an untouched default to llama.cpp for speed;
+    /// an explicit choice is never overridden.
+    pub engine_user_set: bool,
     pub external_engine: String,
     pub answer_tokens: u32,
     pub temperature: f32,
@@ -154,6 +177,7 @@ impl Default for Saved {
             models_dir: paths::models_dir().display().to_string(),
             reports_dir: default_reports_dir(),
             engine: EngineChoice::Rend,
+            engine_user_set: false,
             external_engine: String::new(),
             answer_tokens: 128,
             temperature: 0.7,
@@ -458,6 +482,7 @@ mod tests {
             model_sha256: String::new(),
             machine: String::new(),
             detail: String::new(),
+            external: None,
         };
         assert_eq!(record.peak(), Some(10));
         record.enforced = false;

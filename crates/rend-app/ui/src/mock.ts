@@ -29,6 +29,12 @@ const record = (ago: number, limit: number, outcome: ProofRecord["outcome"], pro
   model_sha256: "590d2479d401db206fe12a4562294d2de6211e06338a6e34fbad64b32f1469d0",
   machine: "Windows 11 · 8 GB · 4 cores",
   detail: outcome === "did_not_fit" ? "The answer needed more memory than the limit allowed." : "",
+  // Real observed shape: llama.cpp dies at load under tight commit caps
+  // (CPU_REPACK), completes when the cap leaves it room.
+  external:
+    limit < 512
+      ? { engine: "llama.cpp", completed: false, process_peak: 125489152, seconds: 2.3, detail: "unable to allocate CPU_REPACK buffer" }
+      : { engine: "llama.cpp", completed: true, process_peak: 412000000, seconds: 5.2, detail: "" },
 });
 
 const fresh = new URLSearchParams(location.search).has("fresh");
@@ -470,8 +476,12 @@ export const mock = {
         return undefined as T;
       }
       case "apply_boost":
-        // The mock's platform is Windows; the real command errors there.
-        throw "Silent Boost works on Linux only for now.";
+        // Windows arm: the power-plan assist toggles and reports honestly.
+        state.boost_running = !!args.on;
+        emit("state", null);
+        return (args.on
+          ? "Silent Boost on: power plan balanced → high_performance (restore point saved)"
+          : "Silent Boost off: power plan restored to balanced") as T;
       case "save_report":
         return `Saved to ${args.path}` as T;
       case "import_license":

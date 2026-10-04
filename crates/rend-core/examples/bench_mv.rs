@@ -70,8 +70,8 @@ fn main() {
     // Same but word-wise (closer to kernel access density).
     let t0 = Instant::now();
     let mut acc = 0u64;
-    for chunk in bytes.chunks_exact(64) {
-        acc = acc.wrapping_add(u64::from_le_bytes(chunk[..8].try_into().unwrap()));
+    for chunk in bytes.as_chunks::<64>().0 {
+        acc = acc.wrapping_add(u64::from_le_bytes(chunk[..8]));
     }
     println!("mapped u64-touch: {:?} acc={acc}", t0.elapsed());
 

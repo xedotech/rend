@@ -179,11 +179,20 @@ export function SettingsView() {
             )}
             {section === "boost" && (
               <>
-                <Row title="Silent Boost" help={snap.platform === "linux" ? "Asks Linux to read files that open apps are using. Off until you turn it on." : `Linux only for now. Not available on ${snap.machine.os}.`}>
+                <Row
+                  title="Silent Boost"
+                  help={
+                    snap.platform === "linux"
+                      ? "Asks Linux to read files that open apps are using. Off until you turn it on."
+                      : snap.platform === "windows"
+                        ? "Switches Windows to the High performance power plan while on, then restores your plan when turned off. Real but modest on this class of PC — `rend silent-boost bench` measures it directly."
+                        : `Not available on ${snap.machine.os}.`
+                  }
+                >
                   <Toggle
                     label="Silent Boost"
                     on={boost}
-                    disabled={snap.platform !== "linux"}
+                    disabled={snap.platform !== "linux" && snap.platform !== "windows"}
                     onChange={async (on) => {
                       try {
                         toast(await call<string>("apply_boost", { on }));

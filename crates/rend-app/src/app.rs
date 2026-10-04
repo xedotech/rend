@@ -55,6 +55,16 @@ impl AppState {
         let file = Saved::file();
         let mut saved = Saved::load(&file);
         saved.repair();
+        // One-time migration: the old default sent chat to Rend's slow
+        // experimental engine even after llama.cpp was installed. Users who
+        // never chose an engine get the fast one now; an explicit choice is
+        // never touched.
+        if saved.engine == EngineChoice::Rend
+            && !saved.engine_user_set
+            && crate::library::external_engine(&saved.external_engine).is_some()
+        {
+            saved.engine = EngineChoice::External;
+        }
         Self::with(saved, file)
     }
 
@@ -239,9 +249,9 @@ impl Inner {
     }
 }
 
-/// The same check `rend silent-boost status` does: the daemon's pid file
-/// names a live process. The daemon is Linux-only, so this is always
-/// false elsewhere.
+/// The same check `rend silent-boost status` does: on Linux the daemon's
+/// pid file names a live process; on Windows the power-plan assist leaves
+/// a restore-point file while it holds the plan switched.
 fn boost_running() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -250,7 +260,11 @@ fn boost_running() -> bool {
             .and_then(|text| text.trim().parse::<u32>().ok())
             .is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists());
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        paths::state_dir().join("boost.winplan").is_file()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         false
     }

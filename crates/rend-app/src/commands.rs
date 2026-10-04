@@ -64,6 +64,7 @@ pub fn update_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Repl
     }
     if let Some(v) = patch.engine {
         s.engine = v;
+        s.engine_user_set = true;
     }
     if let Some(v) = patch.answer_tokens {
         s.answer_tokens = v.clamp(16, 512);
@@ -632,7 +633,21 @@ pub fn install_engine(app: AppHandle, state: State<'_, AppState>) -> Reply<Snaps
             let result = crate::engine_download::download(&cancel);
             done.store(true, Ordering::Relaxed);
             let state = app.state::<AppState>();
-            state.lock().engine_cancel = None;
+            {
+                let mut inner = state.lock();
+                inner.engine_cancel = None;
+                // A fresh install defaults to the Rend engine so first-run
+                // chat works offline. Once a real llama.cpp lands, chat
+                // should use it — it's ~25× faster here — unless the user
+                // already chose Rend's engine deliberately.
+                if result.is_ok()
+                    && inner.saved.engine == EngineChoice::Rend
+                    && !inner.saved.engine_user_set
+                {
+                    inner.saved.engine = EngineChoice::External;
+                    state.persist(&inner);
+                }
+            }
             let _ = app.emit(
                 "engine",
                 Progress::Done {
@@ -681,10 +696,12 @@ pub fn run_proof(app: AppHandle, state: State<'_, AppState>) -> Reply<Snapshot> 
             "Proof runs Rend's own engine, which needs a Qwen2 model. Choose one in Models.".into(),
         );
     }
+    let external = library::external_engine(&inner.saved.external_engine);
     let job = proof_run::start(
         PathBuf::from(&inner.saved.model),
         inner.saved.proof_limit_mib,
         inner.machine.summary(),
+        external,
     );
     inner.proof_cancel = Some(job.cancel.clone());
     let snapshot = inner.snapshot();
@@ -908,25 +925,27 @@ fn launch_blocking(program: &Path, file: &str, prefetch: bool, priority: bool) -
 
 #[tauri::command]
 pub fn apply_boost(state: State<'_, AppState>, on: bool) -> Reply<String> {
-    if !cfg!(target_os = "linux") {
-        return Err("Silent Boost works on Linux only for now.".into());
-    }
     let watch = state.lock().saved.watch_dir.clone();
     let cli = system::cli_path().ok_or("Rend's command-line tool isn't next to the app.")?;
     let mut command = Command::new(cli);
     command.args(["silent-boost", if on { "start" } else { "stop" }]);
-    if on && Path::new(&watch).is_dir() {
+    if on && cfg!(target_os = "linux") && Path::new(&watch).is_dir() {
         command.args(["--watch-dir", &watch]);
     }
     system::hide_console(&mut command);
     let output = command.output().map_err(|e| e.to_string())?;
     if output.status.success() {
-        // The daemon takes a moment to appear in `silent-boost status`;
-        // the request is what succeeded, so that is what the reply says.
-        Ok(if on {
-            "Silent Boost start requested.".into()
+        // Report what the CLI actually printed (it states the mechanism and
+        // what changed) rather than asserting a state we cannot see.
+        let out = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok(if out.is_empty() {
+            if on {
+                "Silent Boost start requested.".into()
+            } else {
+                "Silent Boost stop requested.".into()
+            }
         } else {
-            "Silent Boost stop requested.".into()
+            out
         })
     } else {
         Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())

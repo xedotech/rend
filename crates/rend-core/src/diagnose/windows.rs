@@ -156,12 +156,114 @@ struct SystemPowerStatus {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-struct Guid {
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Guid {
     d1: u32,
     d2: u16,
     d3: u16,
     d4: [u8; 8],
+}
+
+impl Guid {
+    pub(crate) const fn new(d1: u32, d2: u16, d3: u16, d4: [u8; 8]) -> Self {
+        Self { d1, d2, d3, d4 }
+    }
+    /// `d1-d2-d3-d4d4` hex text form, matching powercfg's GUID strings.
+    pub(crate) fn render(&self) -> String {
+        let mut s = format!("{:08x}-{:04x}-{:04x}-", self.d1, self.d2, self.d3);
+        for (i, b) in self.d4.iter().enumerate() {
+            if i == 2 {
+                s.push('-');
+            }
+            s.push_str(&format!("{b:02x}"));
+        }
+        s
+    }
+    pub(crate) fn parse(text: &str) -> Option<Guid> {
+        let parts: Vec<&str> = text.trim().split('-').collect();
+        if parts.len() != 5 {
+            return None;
+        }
+        let d1 = u32::from_str_radix(parts[0], 16).ok()?;
+        let d2 = u16::from_str_radix(parts[1], 16).ok()?;
+        let d3 = u16::from_str_radix(parts[2], 16).ok()?;
+        let mut d4 = [0u8; 8];
+        let tail = format!("{}{}", parts[3], parts[4]);
+        for (i, b) in d4.iter_mut().enumerate() {
+            *b = u8::from_str_radix(tail.get(i * 2..i * 2 + 2)?, 16).ok()?;
+        }
+        Some(Guid { d1, d2, d3, d4 })
+    }
+}
+
+/// Shared power-plan helpers so every caller uses this one set of
+/// powrprof declarations (extern redeclarations with differing nominal
+/// types trip `clashing_extern_declarations` even when layouts match).
+pub(crate) fn active_scheme_guid() -> Option<Guid> {
+    let mut scheme: *mut Guid = ptr::null_mut();
+    // SAFETY: `scheme` receives a powrprof-allocated GUID on success.
+    if unsafe { PowerGetActiveScheme(HKEY_USER_ROOT, &mut scheme) } != 0 || scheme.is_null() {
+        return None;
+    }
+    // SAFETY: `scheme` is a valid GUID from the API; read once, freed once.
+    let guid = unsafe { scheme.read() };
+    unsafe { LocalFree(scheme.cast()) };
+    Some(guid)
+}
+
+/// `PowerSetActiveScheme` returns ERROR_SUCCESS (0) or a raw Win32 code —
+/// callers report the code rather than translating it into a false claim.
+pub(crate) fn set_scheme_guid(scheme: &Guid) -> Result<(), u32> {
+    // SAFETY: `scheme` is valid for the duration of the call.
+    let code = unsafe { PowerSetActiveScheme(HKEY_USER_ROOT, scheme) };
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(code)
+    }
+}
+
+/// Label for the four well-known scheme GUIDs; anything else is "other".
+pub(crate) fn scheme_label(g: &Guid) -> &'static str {
+    if *g
+        == Guid::new(
+            0x381b4222,
+            0xf694,
+            0x41f0,
+            [0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e],
+        )
+    {
+        "balanced"
+    } else if *g
+        == Guid::new(
+            0x8c5e7fda,
+            0xe8bf,
+            0x4a96,
+            [0x9a, 0x85, 0xa6, 0xe2, 0x3a, 0x8c, 0x63, 0x5c],
+        )
+    {
+        "high_performance"
+    } else if *g
+        == Guid::new(
+            0xa1841308,
+            0x3541,
+            0x4fab,
+            [0xbc, 0x81, 0xf7, 0x15, 0x56, 0xf2, 0x0b, 0x4a],
+        )
+    {
+        "power_saver"
+    } else if *g
+        == Guid::new(
+            0xe9a42b02,
+            0xd5df,
+            0x448d,
+            [0xaa, 0x00, 0x03, 0xf1, 0x47, 0x49, 0xeb, 0x61],
+        )
+    {
+        "ultimate"
+    } else {
+        "other"
+    }
 }
 
 /// Returned by CallNtPowerInformation(ProcessorInformation): this is actually
@@ -312,6 +414,7 @@ extern "system" {
 #[link(name = "powrprof")]
 extern "system" {
     fn PowerGetActiveScheme(root: HKEY, scheme: *mut *mut Guid) -> DWORD;
+    fn PowerSetActiveScheme(root: HKEY, scheme: *const Guid) -> DWORD;
     fn PowerReadFriendlyName(
         root: HKEY,
         scheme: *const Guid,
@@ -922,48 +1025,10 @@ fn fill_power(report: &mut Report) {
             report.power.battery_pct = Some(u32::from(status.life_pct));
         }
     }
-    let mut scheme: *mut Guid = ptr::null_mut();
-    // SAFETY: `scheme` receives a power-allocated GUID pointer on success.
-    if unsafe { PowerGetActiveScheme(HKEY_USER_ROOT, &mut scheme) } != 0 || scheme.is_null() {
+    let Some(guid) = active_scheme_guid() else {
         return;
-    }
-    // SAFETY: `scheme` is a valid GUID returned by the API.
-    let guid = unsafe { scheme.read() };
-    let known = |d1: u32, d2: u16, d3: u16, d4: [u8; 8]| {
-        guid.d1 == d1 && guid.d2 == d2 && guid.d3 == d3 && guid.d4 == d4
     };
-    report.power.scheme = if known(
-        0x381b4222,
-        0xf694,
-        0x41f0,
-        [0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e],
-    ) {
-        "balanced"
-    } else if known(
-        0x8c5e7fda,
-        0xe8bf,
-        0x4a96,
-        [0x9a, 0x85, 0xa6, 0xe2, 0x3a, 0x8c, 0x63, 0x5c],
-    ) {
-        "high_performance"
-    } else if known(
-        0xa1841308,
-        0x3541,
-        0x4fab,
-        [0xbc, 0x81, 0xf7, 0x15, 0x56, 0xf2, 0x0b, 0x4a],
-    ) {
-        "power_saver"
-    } else if known(
-        0xe9a42b02,
-        0xd5df,
-        0x448d,
-        [0xaa, 0x00, 0x03, 0xf1, 0x47, 0x49, 0xeb, 0x61],
-    ) {
-        "ultimate"
-    } else {
-        "other"
-    }
-    .into();
+    report.power.scheme = scheme_label(&guid).into();
     let mut len = 0u32;
     // SAFETY: a null buffer only queries the required size.
     unsafe {
@@ -993,8 +1058,6 @@ fn fill_power(report: &mut Report) {
             report.power.scheme_name = Some(from_wide(&utf16_bytes(&buf)));
         }
     }
-    // SAFETY: `scheme` was allocated by powrprof and is freed exactly once.
-    unsafe { LocalFree(scheme.cast()) };
 }
 
 fn fill_runtime(report: &mut Report) {
