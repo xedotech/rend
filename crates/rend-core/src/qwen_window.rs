@@ -1447,6 +1447,16 @@ fn vec_dot_f16(x: &[u16], y: &[u16]) -> Result<f32, String> {
     if x.len() != y.len() {
         return Err("f16 dot operand width mismatch".into());
     }
+    #[cfg(target_arch = "x86_64")]
+    if f16x::available() {
+        // SAFETY: features checked; equal lengths checked above.
+        let sumf = unsafe { f16x::dot(x, y) };
+        return if sumf.is_finite() {
+            Ok(sumf)
+        } else {
+            Err("non-finite f16 dot".into())
+        };
+    }
     const STEP: usize = 32;
     const ARR: usize = 4;
     const EPR: usize = 8;
@@ -1488,6 +1498,112 @@ fn vec_dot_f16(x: &[u16], y: &[u16]) -> Result<f32, String> {
         return Err("non-finite f16 dot".into());
     }
     Ok(sumf)
+}
+
+/// F16C/AVX2 forms of the attention f16 arithmetic. Hardware f16<->f32
+/// conversion is exact one way and round-half-to-even the other, exactly
+/// like `f16_to_f32`/`f32_to_f16_bits`, and every multiply-add keeps the
+/// scalar lane order, so results are bit-identical to the scalar code.
+#[cfg(target_arch = "x86_64")]
+mod f16x {
+    use std::arch::x86_64::*;
+
+    pub fn available() -> bool {
+        is_x86_feature_detected!("avx2")
+            && is_x86_feature_detected!("fma")
+            && is_x86_feature_detected!("f16c")
+    }
+
+    #[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+    #[inline]
+    unsafe fn load8(p: *const u16) -> __m256 {
+        _mm256_cvtph_ps(_mm_loadu_si128(p as *const __m128i))
+    }
+
+    #[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+    #[inline]
+    unsafe fn store8(p: *mut u16, v: __m256) {
+        _mm_storeu_si128(
+            p as *mut __m128i,
+            _mm256_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(v),
+        );
+    }
+
+    /// `vec_dot_f16`: four 8-lane accumulators over 32-wide steps, ggml's
+    /// reduction order, scalar tail.
+    ///
+    /// SAFETY: features from [`available`]; `x.len() == y.len()`.
+    #[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+    pub unsafe fn dot(x: &[u16], y: &[u16]) -> f32 {
+        let n = x.len();
+        let np = n & !31;
+        let mut s = [_mm256_setzero_ps(); 4];
+        let mut i = 0;
+        while i < np {
+            for (j, acc) in s.iter_mut().enumerate() {
+                let a = load8(x.as_ptr().add(i + j * 8));
+                let b = load8(y.as_ptr().add(i + j * 8));
+                *acc = _mm256_fmadd_ps(a, b, *acc);
+            }
+            i += 32;
+        }
+        let s0 = _mm256_add_ps(s[0], s[2]);
+        let s1 = _mm256_add_ps(s[1], s[3]);
+        let s0 = _mm256_add_ps(s0, s1);
+        let mut lanes = [0_f32; 8];
+        _mm256_storeu_ps(lanes.as_mut_ptr(), s0);
+        let t0 = [
+            lanes[0] + lanes[4],
+            lanes[1] + lanes[5],
+            lanes[2] + lanes[6],
+            lanes[3] + lanes[7],
+        ];
+        let mut sumf = (t0[0] + t0[1]) + (t0[2] + t0[3]);
+        for k in np..n {
+            sumf += super::f16_to_f32(x[k]) * super::f16_to_f32(y[k]);
+        }
+        sumf
+    }
+
+    /// `acc[k] = f16(f32(val[k]).mul_add(vs, f32(acc[k])))`.
+    ///
+    /// SAFETY: features from [`available`]; equal lengths.
+    #[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+    pub unsafe fn mad(acc: &mut [u16], val: &[u16], vs: f32) {
+        let n = acc.len() & !7;
+        let s = _mm256_set1_ps(vs);
+        let mut k = 0;
+        while k < n {
+            let v = _mm256_fmadd_ps(load8(val.as_ptr().add(k)), s, load8(acc.as_ptr().add(k)));
+            store8(acc.as_mut_ptr().add(k), v);
+            k += 8;
+        }
+        for k in n..acc.len() {
+            acc[k] = super::f32_to_f16_bits(
+                super::f16_to_f32(val[k]).mul_add(vs, super::f16_to_f32(acc[k])),
+            );
+        }
+    }
+
+    /// `acc[k] = f16(f32(acc[k]) * ms)`.
+    ///
+    /// SAFETY: features from [`available`].
+    #[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+    pub unsafe fn scale(acc: &mut [u16], ms: f32) {
+        let n = acc.len() & !7;
+        let s = _mm256_set1_ps(ms);
+        let mut k = 0;
+        while k < n {
+            store8(
+                acc.as_mut_ptr().add(k),
+                _mm256_mul_ps(load8(acc.as_ptr().add(k)), s),
+            );
+            k += 8;
+        }
+        for v in &mut acc[n..] {
+            *v = super::f32_to_f16_bits(super::f16_to_f32(*v) * ms);
+        }
+    }
 }
 
 // Mirrors the pinned engine's flash-attention chunk for f16 KV: Q is rounded
@@ -1547,6 +1663,8 @@ fn attention_chain<'a>(
     let mut output = LeasedVector::zeros(budget, Material::Activations, config.q_width())?;
     let repeat = config.heads / config.kv_heads;
     let scale = (config.head_dim as f32).sqrt().recip();
+    #[cfg(target_arch = "x86_64")]
+    let fast = f16x::available();
     for head in 0..config.heads {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("cancelled during attention".into());
@@ -1574,12 +1692,32 @@ fn attention_chain<'a>(
                 } else {
                     0.0
                 };
+                #[cfg(target_arch = "x86_64")]
+                if fast {
+                    // SAFETY: features checked once per call.
+                    unsafe { f16x::scale(&mut vkq16, ms) };
+                } else {
+                    for acc in vkq16.iter_mut() {
+                        *acc = f32_to_f16_bits(f16_to_f32(*acc) * ms);
+                    }
+                }
+                #[cfg(not(target_arch = "x86_64"))]
                 for acc in vkq16.iter_mut() {
                     *acc = f32_to_f16_bits(f16_to_f32(*acc) * ms);
                 }
             } else {
                 vs = (s - max_score).exp();
             }
+            #[cfg(target_arch = "x86_64")]
+            if fast {
+                // SAFETY: features checked; `v` and `vkq16` are head_dim wide.
+                unsafe { f16x::mad(&mut vkq16, v, vs) };
+            } else {
+                for (acc, val) in vkq16.iter_mut().zip(v) {
+                    *acc = f32_to_f16_bits(f16_to_f32(*val).mul_add(vs, f16_to_f32(*acc)));
+                }
+            }
+            #[cfg(not(target_arch = "x86_64"))]
             for (acc, val) in vkq16.iter_mut().zip(v) {
                 *acc = f32_to_f16_bits(f16_to_f32(*val).mul_add(vs, f16_to_f32(*acc)));
             }
@@ -1845,6 +1983,87 @@ mod tests {
         // The fp16 VKQ accumulator rounds each step, so tolerance is fp16-level.
         assert!((output.values[0] - (past_weight * 2.0 + (1.0 - past_weight) * 6.0)).abs() < 5e-3);
         assert!((output.values[2] - ((1.0 - past_weight) * 2.0 + past_weight * 6.0)).abs() < 5e-3);
+    }
+
+    #[test]
+    fn simd_f16_attention_math_is_bit_identical() {
+        #[cfg(target_arch = "x86_64")]
+        {
+            if !f16x::available() {
+                return;
+            }
+            let mut state = 0x2545_f491_4f6c_dd1d_u64;
+            let mut next = move || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state
+            };
+            // Mixed magnitudes, including subnormal and near-overflow halves.
+            let mut half = || -> u16 {
+                let bits = (next() & 0xffff) as u16;
+                if bits & 0x7c00 == 0x7c00 {
+                    bits & 0xbfff
+                } else {
+                    bits
+                }
+            };
+            for width in [64_usize, 128, 40] {
+                for _ in 0..2_000 {
+                    let x: Vec<u16> = (0..width).map(|_| half()).collect();
+                    let y: Vec<u16> = (0..width).map(|_| half()).collect();
+                    // Scalar reference: the pre-SIMD loop.
+                    let mut sum = [[0_f32; 8]; 4];
+                    let np = width & !31;
+                    let mut i = 0;
+                    while i < np {
+                        for (j, lane) in sum.iter_mut().enumerate() {
+                            for (l, acc) in lane.iter_mut().enumerate() {
+                                *acc = f16_to_f32(x[i + j * 8 + l])
+                                    .mul_add(f16_to_f32(y[i + j * 8 + l]), *acc);
+                            }
+                        }
+                        i += 32;
+                    }
+                    let [mut s0, mut s1, s2, s3] = sum;
+                    for (a, (b, (c, d))) in s0.iter_mut().zip(s1.iter_mut().zip(s2.iter().zip(&s3)))
+                    {
+                        *a += c;
+                        *b += d;
+                        *a += *b;
+                    }
+                    let sum = [s0];
+                    let t0: Vec<f32> = (0..4).map(|m| sum[0][m] + sum[0][m + 4]).collect();
+                    let mut want = (t0[0] + t0[1]) + (t0[2] + t0[3]);
+                    for k in np..width {
+                        want += f16_to_f32(x[k]) * f16_to_f32(y[k]);
+                    }
+                    // SAFETY: features checked; equal widths.
+                    let got = unsafe { f16x::dot(&x, &y) };
+                    assert_eq!(want.to_bits(), got.to_bits(), "dot width {width}");
+
+                    let vs = f16_to_f32(half()).clamp(-2.0, 2.0);
+                    let mut acc_simd = x.clone();
+                    let want_mad: Vec<u16> = x
+                        .iter()
+                        .zip(&y)
+                        .map(|(a, v)| f32_to_f16_bits(f16_to_f32(*v).mul_add(vs, f16_to_f32(*a))))
+                        .collect();
+                    // SAFETY: features checked; equal widths.
+                    unsafe { f16x::mad(&mut acc_simd, &y, vs) };
+                    assert_eq!(want_mad, acc_simd, "mad width {width}");
+
+                    let want_scale: Vec<u16> = x
+                        .iter()
+                        .map(|a| f32_to_f16_bits(f16_to_f32(*a) * vs))
+                        .collect();
+                    let mut scaled = x.clone();
+                    // SAFETY: features checked.
+                    unsafe { f16x::scale(&mut scaled, vs) };
+                    assert_eq!(want_scale, scaled, "scale width {width}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -261,18 +261,35 @@ impl RowJob {
                     self.prefetch_rows(m, end, ahead_end, 8 << 20);
                 }
             }
-            for row in start..end {
+            let mut row = start;
+            while row < end {
                 // SAFETY: cancel pointer is alive for the job (join).
                 if unsafe { &*self.cancel.0 }.load(Ordering::Relaxed) {
                     failed = true;
                     self.record_error("cancelled during tensor calculation");
                     break;
                 }
+                // Four rows per pass when the fast kernel applies.
+                if row + 4 <= end {
+                    match self.compute_rows4(row) {
+                        Some(Ok(())) => {
+                            row += 4;
+                            continue;
+                        }
+                        Some(Err(e)) => {
+                            failed = true;
+                            self.record_error(&e);
+                            break;
+                        }
+                        None => {}
+                    }
+                }
                 if let Err(e) = self.compute_row(row, reader) {
                     failed = true;
                     self.record_error(&e);
                     break;
                 }
+                row += 1;
             }
         }
     }
@@ -320,6 +337,62 @@ impl RowJob {
                 let off = tr.tensor.offset + (lo - t_start) as u64 * tr.row_bytes as u64;
                 m.prefetch(off, ((hi - lo) * tr.row_bytes).min(cap));
             }
+        }
+    }
+
+    /// Rows `flat..flat + 4` through the four-row kernel: single-position
+    /// decode on a mapped file, Q8-activation types, all four rows in one
+    /// tensor. `None` means "not applicable here", never an error.
+    fn compute_rows4(&self, flat: usize) -> Option<Result<(), String>> {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let map = self.map.as_ref()?;
+            if self.acts.len() != 1 || !simd::available() {
+                return None;
+            }
+            let ActData::Q8 { qs, d8, sums } = self.acts[0].as_ref() else {
+                return None;
+            };
+            let (t, row) = self.locate(flat);
+            let tr = &self.tensors[t];
+            if row + 4 > tr.rows {
+                return None;
+            }
+            let ggml_type = tr.tensor.ggml_type;
+            let (_, block_bytes) = block_format(ggml_type).ok()?;
+            if !tr.row_bytes.is_multiple_of(block_bytes)
+                || tr.row_bytes / block_bytes * 32 != qs.len()
+            {
+                return None;
+            }
+            let slice = |r: usize| -> Result<&[u8], String> {
+                map_slice(
+                    map.as_slice(),
+                    tensor_row_offset(&tr.tensor, row + r, tr.row_bytes)?,
+                    tr.row_bytes,
+                )
+            };
+            let rows = match (slice(0), slice(1), slice(2), slice(3)) {
+                (Ok(a), Ok(b), Ok(c), Ok(d)) => [a, b, c, d],
+                (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => {
+                    return Some(Err(e))
+                }
+            };
+            // SAFETY: features checked; every row is the same validated width.
+            let values = match unsafe { simd::dot_q8_rows4(rows, ggml_type, qs, d8, sums) }? {
+                Ok(values) => values,
+                Err(e) => return Some(Err(e)),
+            };
+            for (r, value) in values.into_iter().enumerate() {
+                // SAFETY: rows are unique across chunks; position 0 layout.
+                unsafe { *(tr.out.0 as *mut f32).add(row + r) = value };
+            }
+            Some(Ok(()))
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = flat;
+            None
         }
     }
 
@@ -1823,6 +1896,78 @@ mod tests {
                     scalar.to_bits(),
                     vector.to_bits(),
                     "type {ggml_type} blocks {blocks}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn four_row_kernel_matches_single_rows() {
+        if !simd::available() {
+            return;
+        }
+        let budget = test_budget();
+        for ggml_type in [2_u32, 6, 8, 20] {
+            for blocks in [1_usize, 7, 28] {
+                let (_, _, act) = synthetic_row(ggml_type, blocks, 0xa11ce, &budget);
+                let ActData::Q8 { qs, d8, sums } = &act else {
+                    panic!()
+                };
+                let rows: Vec<Vec<u8>> = (0..4_u64)
+                    .map(|i| synthetic_row(ggml_type, blocks, 0x77 + i * 31, &budget).0)
+                    .collect();
+                // SAFETY: availability checked; equal widths by construction.
+                let four = unsafe {
+                    simd::dot_q8_rows4(
+                        [&rows[0], &rows[1], &rows[2], &rows[3]],
+                        ggml_type,
+                        qs,
+                        d8,
+                        sums,
+                    )
+                }
+                .unwrap()
+                .unwrap();
+                for (r, row) in rows.iter().enumerate() {
+                    let single = dot_q8_row(row, ggml_type, qs, d8, sums).unwrap();
+                    assert_eq!(
+                        single.to_bits(),
+                        four[r].to_bits(),
+                        "type {ggml_type} blocks {blocks} row {r}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Kernel throughput, one thread, data hot in cache. Run with
+    /// `cargo test --release -p rend-core kernel_speed -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    #[cfg(target_arch = "x86_64")]
+    fn kernel_speed() {
+        let budget = test_budget();
+        for ggml_type in [8_u32, 20, 6] {
+            for blocks in [28_usize, 152] {
+                let (row, _input, act) = synthetic_row(ggml_type, blocks, 0x5eed, &budget);
+                let ActData::Q8 { qs, d8, sums } = &act else {
+                    panic!()
+                };
+                let reps = 200_000;
+                let t0 = std::time::Instant::now();
+                let mut acc = 0.0_f32;
+                for _ in 0..reps {
+                    acc += std::hint::black_box(
+                        dot_q8_row(std::hint::black_box(&row), ggml_type, qs, d8, sums).unwrap(),
+                    );
+                }
+                let s = t0.elapsed().as_secs_f64();
+                let total_blocks = reps as f64 * blocks as f64;
+                println!(
+                    "type {ggml_type} x{blocks}: {:.1} ns/block, {:.2} GB/s of weights (acc {acc})",
+                    s / total_blocks * 1e9,
+                    (row.len() * reps) as f64 / s / 1e9
                 );
             }
         }

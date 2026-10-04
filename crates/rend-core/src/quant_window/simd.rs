@@ -6,14 +6,16 @@
 //! sums are exact in any order, and every f32 operation keeps the scalar
 //! order and rounding, so results are bit-identical to the scalar path.
 #![cfg(target_arch = "x86_64")]
-use super::{f16_to_f32, scale_min_k4, IQ4_NL_VALUES};
+use super::{scale_min_k4, IQ4_NL_VALUES};
 use std::arch::x86_64::*;
 
 /// AVX2 for the integer work, FMA so `d.mul_add` lowers to one instruction
 /// with the same single-rounding as the scalar `f32::mul_add`.
 #[inline]
 pub fn available() -> bool {
-    is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
+    is_x86_feature_detected!("avx2")
+        && is_x86_feature_detected!("fma")
+        && is_x86_feature_detected!("f16c")
 }
 
 /// Eight i32 lane sums matching scalar `lanes[e / 4] += w[e] * x[e]`.
@@ -142,15 +144,6 @@ unsafe fn decode32(block: &[u8], ggml_type: u32) -> __m256i {
     }
 }
 
-#[inline]
-fn finite_half_simd(bytes: &[u8]) -> Result<f32, String> {
-    let scale = f16_to_f32(u16::from_le_bytes([bytes[0], bytes[1]]));
-    if !scale.is_finite() {
-        return Err("non-finite quantization scale".into());
-    }
-    Ok(scale)
-}
-
 /// AVX2+FMA row dot for the 32-element block types (Q4_0, Q5_0, Q5_1,
 /// Q8_0, IQ4_NL). Bit-identical to `dot_q8_row`'s scalar loop.
 ///
@@ -164,35 +157,170 @@ pub(super) unsafe fn dot_q8_row(
     d8: &[f32],
     sums: &[f32],
 ) -> Result<f32, String> {
-    let block_bytes = super::block_format(ggml_type)?.1;
+    // One specialised loop per type: no per-block type dispatch.
+    let total = match ggml_type {
+        2 => dot_q8_row_typed::<2, 18>(encoded, qs, d8, sums),
+        6 => dot_q8_row_typed::<6, 22>(encoded, qs, d8, sums),
+        7 => dot_q8_row_typed::<7, 24>(encoded, qs, d8, sums),
+        8 => dot_q8_row_typed::<8, 34>(encoded, qs, d8, sums),
+        20 => dot_q8_row_typed::<20, 18>(encoded, qs, d8, sums),
+        other => return Err(format!("unsupported row-quant kernel {other}")),
+    };
+    // A non-finite block scale always makes the row total non-finite (an
+    // infinite scale times a zero lane is NaN), so one check per row
+    // replaces the per-block check without missing a corrupt scale.
+    if total.is_finite() {
+        Ok(total)
+    } else {
+        Err("non-finite quantization scale".into())
+    }
+}
+
+/// Four rows of the same tensor against one Q8 activation in one pass.
+/// Each row's blocks are visited in order with its own accumulators, so
+/// every row's result is bit-identical to [`dot_q8_row`]; sharing the
+/// activation loads and running four independent FMA chains is the speed.
+/// Returns `None` for types without a multi-row kernel (callers then use
+/// the single-row path).
+///
+/// SAFETY: requires AVX2+FMA+F16C (via [`available`]); every row holds the
+/// same whole number of blocks matching `qs`/`d8`/`sums`.
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+pub(super) unsafe fn dot_q8_rows4(
+    rows: [&[u8]; 4],
+    ggml_type: u32,
+    qs: &[i8],
+    d8: &[f32],
+    sums: &[f32],
+) -> Option<Result<[f32; 4], String>> {
+    let totals = match ggml_type {
+        2 => dot_q8_rows4_typed::<2, 18>(rows, qs, d8),
+        6 => dot_q8_rows4_typed::<6, 22>(rows, qs, d8),
+        8 => dot_q8_rows4_typed::<8, 34>(rows, qs, d8),
+        20 => dot_q8_rows4_typed::<20, 18>(rows, qs, d8),
+        _ => return None,
+    };
+    let _ = sums;
+    Some(if totals.iter().all(|t| t.is_finite()) {
+        Ok(totals)
+    } else {
+        Err("non-finite quantization scale".into())
+    })
+}
+
+/// SAFETY: see [`dot_q8_rows4`]; not used for Q5_1 (its min term).
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+#[inline]
+unsafe fn dot_q8_rows4_typed<const T: u32, const BB: usize>(
+    rows: [&[u8]; 4],
+    qs: &[i8],
+    d8: &[f32],
+) -> [f32; 4] {
+    let blocks = rows[0].len() / BB;
+    let mut acc = [_mm256_setzero_ps(); 4];
+    let mut acc_odd = [_mm256_setzero_ps(); 4];
+    for b in 0..blocks {
+        let x = _mm256_loadu_si256(qs.as_ptr().add(b * 32) as *const __m256i);
+        let dx = *d8.get_unchecked(b);
+        for r in 0..4 {
+            let block = std::slice::from_raw_parts(rows[r].as_ptr().add(b * BB), BB);
+            let d = half(u16::from_le_bytes([block[0], block[1]])) * dx;
+            let lanes = dot32(decode32(block, T), x);
+            // iq4_nl alternates accumulators per block, like the scalar path.
+            if T == 20 && b % 2 == 1 {
+                acc_odd[r] = fma_lanes(acc_odd[r], d, lanes);
+            } else {
+                acc[r] = fma_lanes(acc[r], d, lanes);
+            }
+        }
+    }
+    let mut out = [0_f32; 4];
+    for r in 0..4 {
+        let mut lanes = [0_f32; 8];
+        _mm256_storeu_ps(lanes.as_mut_ptr(), acc[r]);
+        out[r] = if T == 20 {
+            let mut odd = [0_f32; 8];
+            _mm256_storeu_ps(odd.as_mut_ptr(), acc_odd[r]);
+            for (a, o) in lanes.iter_mut().zip(&odd) {
+                *a += o;
+            }
+            super::hsum8(lanes)
+        } else {
+            super::hsum8(lanes)
+        };
+    }
+    out
+}
+
+/// f16 -> f32 with the F16C instruction; exact for every finite half,
+/// identical to the software `f16_to_f32`.
+///
+/// SAFETY: requires F16C (via [`available`]).
+#[target_feature(enable = "f16c")]
+#[inline]
+unsafe fn half(bits: u16) -> f32 {
+    _mm_cvtss_f32(_mm_cvtph_ps(_mm_cvtsi32_si128(i32::from(bits))))
+}
+
+/// The per-type body of [`dot_q8_row`]: same lane order and roundings as
+/// the scalar loop, so results stay bit-identical.
+///
+/// SAFETY: requires AVX2+FMA+F16C; `encoded` holds whole `BB`-byte blocks
+/// matching `qs`/`d8`/`sums` (validated by the caller).
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+#[inline]
+unsafe fn dot_q8_row_typed<const T: u32, const BB: usize>(
+    encoded: &[u8],
+    qs: &[i8],
+    d8: &[f32],
+    sums: &[f32],
+) -> f32 {
+    let blocks = encoded.len() / BB;
+    let base = encoded.as_ptr();
     let mut acc = _mm256_setzero_ps();
     let mut acc_odd = _mm256_setzero_ps();
     let mut summs = 0_f32;
-    for (b, block) in encoded.chunks_exact(block_bytes).enumerate() {
-        let d_w = finite_half_simd(&block[0..2])?;
-        let w = decode32(block, ggml_type);
+    // One block's scale and eight i32 lane sums.
+    // SAFETY (closure body): callers pass b < blocks.
+    let term = |b: usize| -> (f32, __m256i) {
+        let block = std::slice::from_raw_parts(base.add(b * BB), BB);
+        let d_w = half(u16::from_le_bytes([block[0], block[1]]));
+        let w = decode32(block, T);
         let x = _mm256_loadu_si256(qs.as_ptr().add(b * 32) as *const __m256i);
-        let lanes = dot32(w, x);
-        let d = d_w * d8[b];
-        if ggml_type == 20 {
-            // iq4_nl keeps two alternating accumulators, like the scalar path.
-            if b % 2 == 0 {
-                acc = fma_lanes(acc, d, lanes);
-            } else {
-                acc_odd = fma_lanes(acc_odd, d, lanes);
-            }
-        } else {
-            acc = fma_lanes(acc, d, lanes);
+        (d_w * *d8.get_unchecked(b), dot32(w, x))
+    };
+    if T == 20 {
+        // iq4_nl keeps two alternating accumulators, like the scalar path;
+        // stepping in pairs drops the per-block branch and lets the two
+        // independent FMA chains overlap.
+        let mut b = 0;
+        while b + 1 < blocks {
+            let (d0, l0) = term(b);
+            let (d1, l1) = term(b + 1);
+            acc = fma_lanes(acc, d0, l0);
+            acc_odd = fma_lanes(acc_odd, d1, l1);
+            b += 2;
         }
-        if ggml_type == 7 {
-            summs += finite_half_simd(&block[2..4])? * sums[b];
+        if b < blocks {
+            let (d0, l0) = term(b);
+            acc = fma_lanes(acc, d0, l0);
+        }
+    } else {
+        for b in 0..blocks {
+            let (d, lanes) = term(b);
+            acc = fma_lanes(acc, d, lanes);
+            if T == 7 {
+                let block = base.add(b * BB);
+                summs += half(u16::from_le_bytes([*block.add(2), *block.add(3)]))
+                    * *sums.get_unchecked(b);
+            }
         }
     }
     let mut acc_lanes = [0_f32; 8];
     let mut odd_lanes = [0_f32; 8];
     _mm256_storeu_ps(acc_lanes.as_mut_ptr(), acc);
     _mm256_storeu_ps(odd_lanes.as_mut_ptr(), acc_odd);
-    let total = if ggml_type == 20 {
+    let total = if T == 20 {
         let mut merged = [0_f32; 8];
         for (m, (a, o)) in merged.iter_mut().zip(acc_lanes.iter().zip(&odd_lanes)) {
             *m = a + o;
@@ -201,7 +329,11 @@ pub(super) unsafe fn dot_q8_row(
     } else {
         super::hsum8(acc_lanes)
     };
-    Ok(if ggml_type == 7 { total + summs } else { total })
+    if T == 7 {
+        total + summs
+    } else {
+        total
+    }
 }
 
 /// AVX2+FMA row dot for the Q4_K/Q5_K super-block types.
@@ -209,7 +341,7 @@ pub(super) unsafe fn dot_q8_row(
 ///
 /// SAFETY: requires AVX2+FMA (via [`available`]). Lengths were already
 /// validated by the caller.
-#[target_feature(enable = "avx2", enable = "fma")]
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
 pub(super) unsafe fn dot_q8k_row(
     encoded: &[u8],
     ggml_type: u32,
@@ -217,76 +349,105 @@ pub(super) unsafe fn dot_q8k_row(
     d8: &[f32],
     bsums: &[i32],
 ) -> Result<f32, String> {
-    match ggml_type {
-        11 => return dot_q3k_row(encoded, qs, d8),
-        14 => return dot_q6k_row(encoded, qs, d8, bsums),
-        _ => {}
+    let total = match ggml_type {
+        11 => dot_q3k_row(encoded, qs, d8),
+        12 => dot_q45k_row::<false, 144>(encoded, qs, d8, bsums),
+        13 => dot_q45k_row::<true, 176>(encoded, qs, d8, bsums),
+        14 => dot_q6k_row(encoded, qs, d8, bsums),
+        other => return Err(format!("unsupported super-block kernel {other}")),
+    };
+    // See `dot_q8_row`: one check per row catches any non-finite scale.
+    if total.is_finite() {
+        Ok(total)
+    } else {
+        Err("non-finite quantization scale".into())
     }
-    let block_bytes = if ggml_type == 12 { 144 } else { 176 };
+}
+
+/// Q4_K (`Q5 = false`) and Q5_K (`Q5 = true`) super-blocks. The weights
+/// are unsigned (0..15 or 0..31), so `maddubs` takes them directly and the
+/// group scale folds in through `madd_epi16`, as in ggml's kernel. Each i32
+/// lane is the same exact sum `sc * (w0x0 + w1x1 + w2x2 + w3x3)` the
+/// scalar loop forms, so results stay bit-identical.
+///
+/// SAFETY: requires AVX2+FMA+F16C; `encoded` holds whole `BB`-byte blocks.
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+#[inline]
+unsafe fn dot_q45k_row<const Q5: bool, const BB: usize>(
+    encoded: &[u8],
+    qs: &[i8],
+    d8: &[f32],
+    bsums: &[i32],
+) -> f32 {
     let mut acc = _mm256_setzero_ps();
     let mut acc_m = [0_f32; 4];
     let mut summs = 0_f32;
-    for (b, block) in encoded.chunks_exact(block_bytes).enumerate() {
-        let d = d8[b] * finite_half_simd(&block[0..2])?;
-        let dmin = -d8[b] * finite_half_simd(&block[2..4])?;
+    let m0f = _mm256_set1_epi8(0x0f);
+    let blocks = encoded.len() / BB;
+    for b in 0..blocks {
+        // SAFETY: b < blocks.
+        let block = std::slice::from_raw_parts(encoded.as_ptr().add(b * BB), BB);
+        let db = *d8.get_unchecked(b);
+        let d = db * half(u16::from_le_bytes([block[0], block[1]]));
+        let dmin = -db * half(u16::from_le_bytes([block[2], block[3]]));
         let scales = &block[4..16];
-        let (high_bits, quants) = if ggml_type == 13 {
-            (Some(&block[16..48]), &block[48..176])
-        } else {
-            (None, &block[16..144])
-        };
-        let m0f = _mm256_set1_epi8(0x0f);
+        let quants = if Q5 { &block[48..176] } else { &block[16..144] };
+        let mut sc = [0_i16; 8];
+        let mut mins = [0_i32; 8];
+        for (j, (s, m)) in sc.iter_mut().zip(mins.iter_mut()).enumerate() {
+            let (scale, min) = scale_min_k4(scales, j);
+            *s = scale as i16;
+            *m = min as i32;
+        }
         let mut sumi = _mm256_setzero_si256();
         for group in 0..4 {
-            let (sc_lo, _) = scale_min_k4(scales, group * 2);
-            let (sc_hi, _) = scale_min_k4(scales, group * 2 + 1);
             let packed = _mm256_loadu_si256(quants.as_ptr().add(group * 32) as *const __m256i);
-            let lo = _mm256_and_si256(packed, m0f);
-            let hi = _mm256_and_si256(_mm256_srli_epi16(packed, 4), m0f);
-            let (w_lo, w_hi) = if let Some(bits) = high_bits {
-                let hb_lo = high_bits_per_byte(bits.as_ptr(), 2 * group as u8);
-                let hb_hi = high_bits_per_byte(bits.as_ptr(), 2 * group as u8 + 1);
-                (_mm256_or_si256(lo, hb_lo), _mm256_or_si256(hi, hb_hi))
-            } else {
-                (lo, hi)
-            };
-            let x_lo = _mm256_loadu_si256(qs.as_ptr().add(b * 256 + group * 64) as *const __m256i);
-            let x_hi =
-                _mm256_loadu_si256(qs.as_ptr().add(b * 256 + group * 64 + 32) as *const __m256i);
-            let s_lo = dot32(w_lo, x_lo);
-            let s_hi = dot32(w_hi, x_hi);
-            // Exact i32: products are bounded (|s| <= 4*31*127, sc <= 63).
-            let term = _mm256_add_epi32(
-                _mm256_mullo_epi32(_mm256_set1_epi32(sc_lo as i32), s_lo),
-                _mm256_mullo_epi32(_mm256_set1_epi32(sc_hi as i32), s_hi),
+            let mut lo = _mm256_and_si256(packed, m0f);
+            let mut hi = _mm256_and_si256(_mm256_srli_epi16(packed, 4), m0f);
+            if Q5 {
+                let bits = block.as_ptr().add(16);
+                lo = _mm256_or_si256(lo, high_bits_per_byte(bits, 2 * group as u8));
+                hi = _mm256_or_si256(hi, high_bits_per_byte(bits, 2 * group as u8 + 1));
+            }
+            let x = qs.as_ptr().add(b * 256 + group * 64);
+            let x_lo = _mm256_loadu_si256(x as *const __m256i);
+            let x_hi = _mm256_loadu_si256(x.add(32) as *const __m256i);
+            // |pair| <= 2*31*127, inside i16; times sc <= 63 fits i32.
+            let p_lo = _mm256_madd_epi16(
+                _mm256_maddubs_epi16(lo, x_lo),
+                _mm256_set1_epi16(sc[2 * group]),
             );
-            sumi = _mm256_add_epi32(sumi, term);
+            let p_hi = _mm256_madd_epi16(
+                _mm256_maddubs_epi16(hi, x_hi),
+                _mm256_set1_epi16(sc[2 * group + 1]),
+            );
+            sumi = _mm256_add_epi32(sumi, _mm256_add_epi32(p_lo, p_hi));
         }
         acc = fma_lanes(acc, d, sumi);
         // Paired bsums give each 32-wide sub-block's Q8 sum (scalar, exact).
+        let bs = bsums.get_unchecked(b * 16..b * 16 + 16);
         let mut prod = [0_i32; 4];
         for (k, item) in prod.iter_mut().enumerate() {
             for half in 0..2 {
                 let sb = 2 * k + half;
-                let (_, min) = scale_min_k4(scales, sb);
-                *item += min as i32 * (bsums[b * 16 + 2 * sb] + bsums[b * 16 + 2 * sb + 1]);
+                *item += mins[sb] * (bs[2 * sb] + bs[2 * sb + 1]);
             }
         }
-        if ggml_type == 12 {
+        if Q5 {
+            summs += dmin * ((prod[0] + prod[1]) + (prod[2] + prod[3])) as f32;
+        } else {
             for (t, &p) in acc_m.iter_mut().zip(&prod) {
                 *t = dmin.mul_add(p as f32, *t);
             }
-        } else {
-            summs += dmin * ((prod[0] + prod[1]) + (prod[2] + prod[3])) as f32;
         }
     }
     let mut acc_lanes = [0_f32; 8];
     _mm256_storeu_ps(acc_lanes.as_mut_ptr(), acc);
-    Ok(if ggml_type == 12 {
-        super::hsum8(acc_lanes) + ((acc_m[0] + acc_m[2]) + (acc_m[1] + acc_m[3]))
-    } else {
+    if Q5 {
         super::hsum8(acc_lanes) + summs
-    })
+    } else {
+        super::hsum8(acc_lanes) + ((acc_m[0] + acc_m[2]) + (acc_m[1] + acc_m[3]))
+    }
 }
 
 /// One 32-element Q3_K group, mirroring ggml's AVX2 kernel: the 2 low
@@ -323,11 +484,11 @@ unsafe fn q3k_group<const G: i32, const SHIFT: i32>(
 /// the scalar `dot_q3k_row_scalar`.
 ///
 /// SAFETY: requires AVX2+FMA (via [`available`]). Lengths were validated.
-#[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn dot_q3k_row(encoded: &[u8], qs: &[i8], d8: &[f32]) -> Result<f32, String> {
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+unsafe fn dot_q3k_row(encoded: &[u8], qs: &[i8], d8: &[f32]) -> f32 {
     let mut acc = _mm256_setzero_ps();
     for (b, block) in encoded.as_chunks::<110>().0.iter().enumerate() {
-        let d = d8[b] * finite_half_simd(&block[108..110])?;
+        let d = d8[b] * half(u16::from_le_bytes([block[108], block[109]]));
         let hbits = _mm256_loadu_si256(block.as_ptr() as *const __m256i);
         let quants = &block[32..96];
         let scales = super::q3k_scales(&block[96..108]);
@@ -351,7 +512,7 @@ unsafe fn dot_q3k_row(encoded: &[u8], qs: &[i8], d8: &[f32]) -> Result<f32, Stri
     }
     let mut acc_lanes = [0_f32; 8];
     _mm256_storeu_ps(acc_lanes.as_mut_ptr(), acc);
-    Ok(super::hsum8(acc_lanes))
+    super::hsum8(acc_lanes)
 }
 
 /// One 32-element Q6_K group: the unsigned 6-bit weight (low nibble or
@@ -395,11 +556,11 @@ unsafe fn q6k_group<const J: usize, const K: i32>(
 /// per-block bsums offset correction as `dot_q6k_row_scalar`.
 ///
 /// SAFETY: requires AVX2+FMA (via [`available`]). Lengths were validated.
-#[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn dot_q6k_row(encoded: &[u8], qs: &[i8], d8: &[f32], bsums: &[i32]) -> Result<f32, String> {
+#[target_feature(enable = "avx2", enable = "fma", enable = "f16c")]
+unsafe fn dot_q6k_row(encoded: &[u8], qs: &[i8], d8: &[f32], bsums: &[i32]) -> f32 {
     let mut acc = _mm256_setzero_ps();
     for (b, block) in encoded.as_chunks::<210>().0.iter().enumerate() {
-        let d = d8[b] * finite_half_simd(&block[208..210])?;
+        let d = d8[b] * half(u16::from_le_bytes([block[208], block[209]]));
         let ql = &block[0..128];
         let qh = &block[128..192];
         let scales = &block[192..208];
@@ -436,5 +597,5 @@ unsafe fn dot_q6k_row(encoded: &[u8], qs: &[i8], d8: &[f32], bsums: &[i32]) -> R
     }
     let mut acc_lanes = [0_f32; 8];
     _mm256_storeu_ps(acc_lanes.as_mut_ptr(), acc);
-    Ok(super::hsum8(acc_lanes))
+    super::hsum8(acc_lanes)
 }
