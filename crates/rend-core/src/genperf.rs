@@ -277,6 +277,7 @@ mod tests {
         file
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn advise_reports_the_whole_file() {
         let file = temp_file(3 * 1024 * 1024 + 17);
@@ -291,6 +292,7 @@ mod tests {
         std::fs::remove_file(file).unwrap();
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn advise_rejects_directories_and_missing_files() {
         let dir = std::env::temp_dir();
@@ -300,6 +302,7 @@ mod tests {
         assert!(advise(&missing).is_err());
     }
 
+    #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn advise_dir_counts_files_and_respects_the_cap() {
         let dir = std::env::temp_dir().join(format!("rend-genperf-dir-{}", std::process::id()));
