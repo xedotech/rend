@@ -1,7 +1,7 @@
 use rend_core::budget::{BudgetTracker, MemoryPlane};
 use rend_core::{
-    cool_scheduler::CoolScheduler, genperf, gguf_bpe::GgufBpe, gguf_index, license, models, paths,
-    proof, quant_window, qwen_window, silent_boost,
+    cool_scheduler::CoolScheduler, genperf, gguf_bpe::GgufBpe, gguf_index, license, mesh_upscale,
+    models, paths, proof, quant_window, qwen_window, silent_boost,
 };
 use std::env;
 use std::fs;
@@ -52,6 +52,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("perf-launch") => perf_launch(&args[1..]),
         Some("silent-boost") => boost(&args[1..]),
         Some("license") => license_cmd(&args[1..]),
+        Some("mesh") => mesh_cmd(&args[1..]),
         Some("product-smoke") => {
             println!("Run scripts/product-smoke.sh to exercise the test suite and CLI gates.");
             Ok(())
@@ -572,8 +573,113 @@ fn license_cmd(args: &[String]) -> Result<(), String> {
         _ => Err("usage: rend license status|import PATH".into()),
     }
 }
+fn mesh_cmd(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("generate") => {
+            let output = PathBuf::from(opt(args, "--output").ok_or("provide --output FILE.hgt")?);
+            let width: usize = opt(args, "--width")
+                .unwrap_or("256")
+                .parse()
+                .map_err(|_| "invalid --width")?;
+            let height: usize = opt(args, "--height")
+                .unwrap_or("256")
+                .parse()
+                .map_err(|_| "invalid --height")?;
+            mesh_upscale::generate(&output, width, height)?;
+            let info = mesh_upscale::read_info(&output)?;
+            println!(
+                "wrote {}x{} heightfield, {} data bytes",
+                info.width, info.height, info.data_bytes
+            );
+            Ok(())
+        }
+        Some("upscale") => mesh_upscale_cmd(args),
+        _ => Err(
+            "usage: rend mesh generate --output FILE.hgt [--width N] [--height N] | upscale --input FILE.hgt (--output FILE.hgt | --stl FILE.stl) [--factor 2..4] [--resident window|full] [--jobs N] [--budget-mib N] [--json]"
+                .into(),
+        ),
+    }
+}
+
+fn mesh_upscale_cmd(args: &[String]) -> Result<(), String> {
+    let input = PathBuf::from(opt(args, "--input").ok_or("provide --input FILE.hgt")?);
+    let output = opt(args, "--output").map(PathBuf::from);
+    let stl = opt(args, "--stl").map(PathBuf::from);
+    let factor: usize = opt(args, "--factor")
+        .unwrap_or("2")
+        .parse()
+        .map_err(|_| "invalid --factor")?;
+    let full_resident = match opt(args, "--resident").unwrap_or("window") {
+        "window" => false,
+        "full" => true,
+        other => {
+            return Err(format!(
+                "unknown --resident '{other}' (expected window|full)"
+            ))
+        }
+    };
+    let jobs: usize = opt(args, "--jobs")
+        .unwrap_or("1")
+        .parse()
+        .map_err(|_| "invalid --jobs")?;
+    if !(1..=8).contains(&jobs) {
+        return Err("--jobs must be 1..8".into());
+    }
+    let budget_mib: f64 = opt(args, "--budget-mib")
+        .unwrap_or("64")
+        .parse()
+        .map_err(|_| "invalid --budget-mib")?;
+    if !budget_mib.is_finite() || budget_mib <= 0.0 || budget_mib > 1_048_576.0 {
+        return Err("--budget-mib must be positive and at most 1 TiB".into());
+    }
+    let report = mesh_upscale::upscale(&mesh_upscale::UpscaleRequest {
+        input: &input,
+        output: output.as_deref(),
+        stl: stl.as_deref(),
+        factor,
+        full_resident,
+        jobs,
+        budget_bytes: (budget_mib * 1024.0 * 1024.0) as u64,
+    })?;
+    let rss = process_vmhwm_bytes()
+        .map(|bytes| bytes.to_string())
+        .unwrap_or_else(|| "null".into());
+    println!(
+        "{{\"task\":\"heightfield-upscale\",\"status\":\"COMPLETED\",\"method\":\"bilinear-{}\",\"factor\":{},\"out_width\":{},\"out_height\":{},\"output_height_bytes\":{},\"stl_triangles\":{},\"peak_owned_bytes\":{},\"process_vmhwm_bytes\":{rss},\"elapsed_s\":{:.6},\"jobs\":{},\"note\":\"Displacement-grid upscale under an owner-budget window. Not a CAD viewport or Blender render frame-time result.\"}}",
+        report.resident,
+        report.factor,
+        report.out_width,
+        report.out_height,
+        report.output_height_bytes,
+        report.stl_triangles,
+        report.peak_owned_bytes,
+        report.elapsed_secs,
+        report.jobs
+    );
+    Ok(())
+}
+
+fn process_vmhwm_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let text = fs::read_to_string("/proc/self/status").ok()?;
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("VmHWM:") else {
+                continue;
+            };
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb.saturating_mul(1024));
+        }
+        None
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
 fn help() {
-    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n product-smoke");
+    println!("Rend 0.1 greenfield preview\n proof capacity --plane dram|vram|both --input FILE [--budget-gib N] [--experts-dir DIR --moe default|dense] [--json]\n ai --model PATH.gguf [--profile laptop-8g|double-capacity] [--prompt TEXT] [--max-tokens 1..512] [--temp 0..1.5] [--stream] [--engine external|rend] [--raw]\n models scan|list [--dir DIR]\n models inspect --model FILE.gguf [--name TENSOR] [--types] [--metadata] [--token-id N] [--prefix PREFIX] (index bounds only)\n perf-launch [--prefetch FILE] [--prefetch-dir DIR] [--cap-mib N] -- PROGRAM [ARGS...]\n silent-boost start|stop|status|bench [--watch-dir DIR]\n license status|import PATH\n mesh generate --output FILE.hgt [--width N] [--height N]\n mesh upscale --input FILE.hgt (--output FILE.hgt | --stl FILE.stl) [--factor 2..4] [--resident window|full] [--jobs 1..8] [--budget-mib N]\n product-smoke");
 }
 #[cfg(test)]
 mod tests {

@@ -6,6 +6,8 @@ The founder has expanded that goal: an ordinary user with a lagging laptop shoul
 
 **Coding agents: read [AGENTS.md](AGENTS.md), the [founder's original master prompt](docs/FOUNDER_MASTER_PROMPT.md), the [full product contract](docs/PRODUCT_CONTRACT.md) and the [runtime blueprint](docs/REND_RUNTIME_BLUEPRINT.md) before implementing anything.** The [beginner UX contract](docs/BEGINNER_UX.md) adds the founder's requirement for a guided, easy-to-use path from first run through a useful result. [Release checklist](docs/RELEASE_CHECKLIST.md) tracks what remains; [benchmark ledger](docs/BENCHMARKS.md) contains actual measurements. Do **not** redefine Rend as a file scanner, prefetch wrapper or llama.cpp chat UI because those are the pieces currently present.
 
+`rend mesh upscale` can resample a displacement height grid through a row window and write an STL that Blender can import. On this machine that window finishes under a virtual cap that aborts the full-grid allocation. It is not a viewport or CAD-rebuild speedup. See [displacement upscale](docs/BLENDER_UPSCALE.md).
+
 This tree is **an early prototype, not a shippable accelerator**. It measures an explicit worker-owned memory window and offers Linux advisory IO warming. It does not increase physical RAM, establish inference acceleration, or include a GPU backend. In this build environment, GenPerf and Silent Boost produced no reliable IO gain. A structural CM from a file scan cannot justify the canonical “roughly double effective compute scale” ambition.
 
 ## Build (GUI requires Rust 1.95+; core/CLI require 1.91+)
