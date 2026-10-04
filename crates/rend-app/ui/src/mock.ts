@@ -2,7 +2,7 @@
 // The numbers come from the 2026-10-03 run in docs/evidence; they are
 // examples for previewing the UI, never shown inside the real app.
 
-import type { ChatPush, Diagnosis, Library, ProofRecord, Snapshot } from "./types";
+import type { ChatPush, Diagnosis, Library, Progress, ProofRecord, Snapshot } from "./types";
 
 type Handler = (payload: unknown) => void;
 const handlers = new Map<string, Set<Handler>>();
@@ -274,6 +274,8 @@ const mockDiagnosis: Diagnosis = {
 // The live streaming interval, so `stop` can halt it like the real stop flag.
 let chatTimer: ReturnType<typeof setInterval> | undefined;
 let proofTimer: ReturnType<typeof setTimeout> | undefined;
+let downloadTimer: ReturnType<typeof setInterval> | undefined;
+let engineTimer: ReturnType<typeof setInterval> | undefined;
 let nextId = 3;
 const MAX_SESSIONS = 8;
 
@@ -399,15 +401,74 @@ export const mock = {
         }
         break;
       }
-      case "download_model":
-        library.curated.downloaded = true;
-        s.model = library.curated.path;
-        state.model = { path: s.model, name: library.curated.file, bytes: library.curated.bytes, describe: "Qwen2 · Q3_K_M", is_model: true, runs_in_rend: true };
+      case "download_model": {
+        if (state.running.download || library.curated.downloaded) break;
+        state.running.download = true;
+        const total = library.curated.bytes;
+        let got = 0;
+        downloadTimer = setInterval(() => {
+          got += Math.ceil(total / 16);
+          if (got >= total) {
+            clearInterval(downloadTimer);
+            downloadTimer = undefined;
+            state.running.download = false;
+            library.curated.downloaded = true;
+            s.model = library.curated.path;
+            state.model = { path: s.model, name: library.curated.file, bytes: library.curated.bytes, describe: "Qwen2 · Q3_K_M", is_model: true, runs_in_rend: true };
+            emit("download", { type: "done", ok: true, message: "Downloaded Qwen2.5 0.5B Instruct." } satisfies Progress);
+            emit("state", null);
+          } else {
+            emit("download", { type: "progress", bytes: got, total } satisfies Progress);
+          }
+        }, 200);
         break;
-      case "install_engine":
-        state.engine.external = "C:\\Users\\you\\AppData\\Local\\Rend\\engine\\b11160\\llama-completion.exe";
-        state.engine.source = "bundled";
+      }
+      case "cancel_download": {
+        if (downloadTimer !== undefined) {
+          clearInterval(downloadTimer);
+          downloadTimer = undefined;
+        }
+        if (state.running.download) {
+          state.running.download = false;
+          emit("download", { type: "done", ok: false, message: "Download canceled." } satisfies Progress);
+          emit("state", null);
+        }
+        return undefined as T;
+      }
+      case "install_engine": {
+        // A re-check on an installed engine answers straight away.
+        if (state.engine.external || state.running.engine_install) break;
+        state.running.engine_install = true;
+        const total = 19 * MiB;
+        let got = 0;
+        engineTimer = setInterval(() => {
+          got += Math.ceil(total / 12);
+          if (got >= total) {
+            clearInterval(engineTimer);
+            engineTimer = undefined;
+            state.running.engine_install = false;
+            state.engine.external = "C:\\Users\\you\\AppData\\Local\\Rend\\engine\\b11160\\llama-completion.exe";
+            state.engine.source = "bundled";
+            emit("engine", { type: "done", ok: true, message: "llama.cpp installed." } satisfies Progress);
+            emit("state", null);
+          } else {
+            emit("engine", { type: "progress", bytes: got, total } satisfies Progress);
+          }
+        }, 220);
         break;
+      }
+      case "cancel_engine": {
+        if (engineTimer !== undefined) {
+          clearInterval(engineTimer);
+          engineTimer = undefined;
+        }
+        if (state.running.engine_install) {
+          state.running.engine_install = false;
+          emit("engine", { type: "done", ok: false, message: "Install canceled." } satisfies Progress);
+          emit("state", null);
+        }
+        return undefined as T;
+      }
       case "apply_boost":
         // The mock's platform is Windows; the real command errors there.
         throw "Silent Boost works on Linux only for now.";
@@ -418,8 +479,6 @@ export const mock = {
         break;
       case "open_folder":
       case "show_in_folder":
-      case "cancel_download":
-      case "cancel_engine":
         return undefined as T;
       case "reset_setup":
         s.first_answer_done = false;

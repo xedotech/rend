@@ -103,7 +103,11 @@ export function LaunchView() {
             >
               Launch
             </Button>
-            {status && <span className="text-[13px] text-text-2">{status}</span>}
+            {status ? (
+              <span className="text-[13px] text-text-2">{status}</span>
+            ) : (
+              !s.genperf_program && <span className="text-[13px] text-text-3">Choose an app above — Launch stays off until then.</span>
+            )}
           </div>
         </section>
         <section className="max-w-[860px]">

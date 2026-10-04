@@ -103,7 +103,11 @@ export function ModelsView() {
         <section>
           <SectionLabel>On this PC · {library?.dir ?? snap.saved.models_dir}</SectionLabel>
           <div className="border-t border-line">
-            {files.length === 0 && <div className="py-5 text-[13px] text-text-3">{filter ? "No model names match." : "No model files in this folder yet."}</div>}
+            {files.length === 0 && (
+              <div className="py-5 text-[13px] text-text-3">
+                {filter ? "No model names match." : "No model files in this folder yet — a model is the file chat answers from. Download the starter one below or add a .gguf of your own."}
+              </div>
+            )}
             {files.map((row) => (
               <FileRow key={row.path} row={row} inUse={row.path === snap.saved.model} onChange={reload} />
             ))}

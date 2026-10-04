@@ -31,6 +31,45 @@ function Steps() {
   );
 }
 
+/** One quiet line of what Rend knows about this machine — facts only. */
+function MachineLine() {
+  const { snap, diagnosis, scanning, setView } = useUI();
+  if (!snap) return null;
+  const facts: string[] = [];
+  const cpu = diagnosis?.cpu.name
+    .replace(/\s*\((?:R|TM|C)\)\s*/gi, " ")
+    .replace(/\bCPU\b/g, "")
+    .replace(/@.*$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (cpu) facts.push(cpu);
+  else if (snap.machine.cores > 0) facts.push(`${snap.machine.cores} cores`);
+  const ram = snap.machine.ram_bytes ?? diagnosis?.memory.total_bytes ?? null;
+  if (ram) facts.push(bytes(ram));
+  if (diagnosis && diagnosis.gpus.length > 0) {
+    const dedicated = diagnosis.gpus.find((g) => (g.dedicated_bytes ?? 0) > 0);
+    facts.push(dedicated?.dedicated_bytes ? `${bytes(dedicated.dedicated_bytes)} dedicated GPU` : "no dedicated GPU");
+  }
+  facts.push(snap.saved.engine === "rend" ? "Rend engine ready" : snap.engine.external ? "llama.cpp ready" : "llama.cpp not set up");
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-x-2 font-mono text-[11.5px] text-text-3">
+      <span>{facts.join(" · ")}</span>
+      {!diagnosis && (
+        <>
+          <span aria-hidden>·</span>
+          {scanning ? (
+            <span>Scanning…</span>
+          ) : (
+            <button type="button" onClick={() => setView("pc")} className="text-text-2 underline underline-offset-2 transition-colors hover:text-text">
+              Scan this PC
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function Hero() {
   const { snap, setDraft, act, setView } = useUI();
   if (!snap) return null;
@@ -40,6 +79,7 @@ function Hero() {
       <div className="flex flex-col items-center gap-4 text-center">
         <span className="text-text"><Logo size={30} /></span>
         <h1 className="text-[27px] font-medium tracking-[-0.035em]">{snap.steps.every(Boolean) ? "What should Rend answer?" : "Run it locally. See what it costs."}</h1>
+        <MachineLine />
       </div>
       <div className="w-full max-w-[640px]">
         <Composer placeholder="Ask Rend anything" autoFocus />

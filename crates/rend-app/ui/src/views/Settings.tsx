@@ -37,6 +37,9 @@ export function SettingsView() {
   const boost = asked ?? snap.boost_running;
   const s = snap.saved;
   const patch = (p: Record<string, unknown>) => void act("update_settings", { patch: p });
+  // Where the llama.cpp binary came from, in plain words.
+  const engineSource =
+    snap.engine.source === "bundled" ? "downloaded by Rend" : snap.engine.source === "env" ? "from REND_LLAMA_CLI" : snap.engine.source === "chosen" ? "a file you chose" : null;
   return (
     <>
       <TopBar border={false} />
@@ -108,13 +111,20 @@ export function SettingsView() {
             {section === "engines" && (
               <>
                 <Row title="Rend engine" help="Built in. Runs Qwen2 models inside a memory limit. A few seconds per token.">
-                  <Pill tone="ok">Ready</Pill>
+                  {s.engine === "rend" ? (
+                    <Pill tone="ok">Active</Pill>
+                  ) : (
+                    <>
+                      <Pill tone="off">Ready</Pill>
+                      <Button size="sm" variant="ghost" onClick={() => patch({ engine: "rend" })}>Use for chat</Button>
+                    </>
+                  )}
                 </Row>
                 <Row
                   title="llama.cpp"
                   help={
                     snap.engine.external
-                      ? `${fileName(snap.engine.external)} · faster · ${snap.platform === "windows" ? "its peak memory is measured; a limit is optional and off" : "its memory isn't limited by Rend"}`
+                      ? `${fileName(snap.engine.external)}${engineSource ? ` · ${engineSource}` : ""} · faster · ${snap.platform === "windows" ? "its peak memory is measured; a limit is optional and off" : "its memory isn't limited by Rend"}`
                       : `Faster external engine. ${snap.platform === "windows" ? "Rend measures its peak memory; limiting it is optional and off." : "Its memory isn't limited by Rend."}`
                   }
                 >
@@ -125,7 +135,18 @@ export function SettingsView() {
                     </>
                   ) : (
                     <>
-                      <Pill tone={snap.engine.external ? "ok" : "off"}>{snap.engine.external ? "Ready" : "Not set up"}</Pill>
+                      {s.engine === "external" && snap.engine.external ? (
+                        <Pill tone="ok">Active</Pill>
+                      ) : s.engine === "external" ? (
+                        <Pill tone="warn">Not set up</Pill>
+                      ) : snap.engine.external ? (
+                        <Pill tone="off">Ready</Pill>
+                      ) : (
+                        <Pill tone="off">Not set up</Pill>
+                      )}
+                      {snap.engine.external && s.engine !== "external" && (
+                        <Button size="sm" variant="ghost" onClick={() => patch({ engine: "external" })}>Use for chat</Button>
+                      )}
                       {snap.engine.can_install && (
                         <Button size="sm" variant={snap.engine.external ? "outline" : "solid"} onClick={() => void act("install_engine")}>
                           {snap.engine.external ? "Check again" : "Install · 19 MB"}

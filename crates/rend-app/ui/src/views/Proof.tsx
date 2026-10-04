@@ -197,7 +197,7 @@ export function ProofView() {
         {!ready && (
           <div className="flex items-center gap-3 border-y border-line py-3 text-[13px] text-text-2">
             <Dot tone="off" />
-            <span className="flex-1">Proof runs Rend's own engine, which needs a Qwen2 model.</span>
+            <span className="flex-1">Proof measures a real answer inside a memory limit — it uses Rend's own engine, which needs a Qwen2 model.</span>
             <Button size="sm" onClick={() => setView("models")}>Open Models</Button>
           </div>
         )}

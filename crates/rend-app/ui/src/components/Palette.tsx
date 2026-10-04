@@ -1,4 +1,4 @@
-import { Box, Cpu, Gauge, MessageSquare, Moon, Search, Settings2, SquarePen, Zap } from "lucide-react";
+import { Box, Cpu, Download, Gauge, MessageSquare, Moon, Search, Settings2, SquarePen, Zap } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ago } from "../format";
 import { useUI } from "../store";
@@ -15,7 +15,7 @@ interface Item {
 
 /** Ctrl/⌘ K: jump to chats, screens and common actions. */
 export function Palette() {
-  const { snap, palette, setPalette, setView, act } = useUI();
+  const { snap, palette, setPalette, setView, act, scanPC } = useUI();
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
 
@@ -30,11 +30,13 @@ export function Palette() {
     const canProve = !!snap.model?.runs_in_rend && !snap.running.proof;
     const actions: Item[] = [
       { id: "new", group: "Actions", label: "New chat", icon: <SquarePen {...icon} />, run: go(() => { void act("new_chat"); setView("chat"); }) },
+      ...(!snap.model ? [{ id: "dl-model", group: "Actions" as const, label: "Download the starter model", icon: <Download {...icon} />, run: go(() => { setView("models"); void act("download_model"); }) }] : []),
       ...(canProve ? [{ id: "proof-run", group: "Actions" as const, label: `Run Proof at ${s.proof_limit_mib} MiB`, icon: <Gauge {...icon} />, run: go(() => { setView("proof"); void act("run_proof"); }) }] : []),
       { id: "proof", group: "Actions", label: "Open Proof", icon: <Gauge {...icon} />, run: go(() => setView("proof")) },
       { id: "models", group: "Actions", label: "Open Models", icon: <Box {...icon} />, run: go(() => setView("models")) },
       { id: "launch", group: "Actions", label: "Launch an app", icon: <Zap {...icon} />, run: go(() => setView("launch")) },
       { id: "pc", group: "Actions", label: "Open This PC", icon: <Cpu {...icon} />, run: go(() => setView("pc")) },
+      { id: "scan", group: "Actions", label: "Scan this PC", icon: <Cpu {...icon} />, run: go(() => { setView("pc"); void scanPC(); }) },
       {
         id: "engine",
         group: "Actions",
@@ -42,6 +44,9 @@ export function Palette() {
         icon: <Cpu {...icon} />,
         run: go(() => void act("update_settings", { patch: { engine: s.engine === "rend" ? "external" : "rend" } })),
       },
+      ...(!snap.engine.external && snap.engine.can_install
+        ? [{ id: "install-engine", group: "Actions" as const, label: "Install llama.cpp · 19 MB", icon: <Download {...icon} />, run: go(() => { setView("settings"); void act("install_engine"); }) }]
+        : []),
       {
         id: "theme",
         group: "Actions",
@@ -62,7 +67,7 @@ export function Palette() {
         run: go(() => { void act("select_chat", { id: chat.id }); setView("chat"); }),
       }));
     return [...actions, ...chats];
-  }, [snap, act, setPalette, setView]);
+  }, [snap, act, setPalette, setView, scanPC]);
 
   const shown = items.filter((item) => item.label.toLowerCase().includes(query.toLowerCase()));
 

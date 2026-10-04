@@ -141,9 +141,23 @@ function ChatRow({ id, title, updated, active, running }: { id: number; title: s
 }
 
 export function Sidebar() {
-  const { snap, view, act, setView, setPalette } = useUI();
+  const { snap, view, act, setView, setPalette, scanning, proofStage, download, engine: engineProgress } = useUI();
   if (!snap) return null;
   const { saved, platform, machine, running } = snap;
+  // One honest line for whatever is actually in flight; click jumps to the view that owns it.
+  const pct = (p: { bytes: number; total: number } | null) => (p && p.total > 0 ? ` · ${Math.round((p.bytes / p.total) * 100)}%` : "…");
+  const activity: { label: string; view: View } | null =
+    running.chat_session !== null
+      ? { label: "Answering…", view: "chat" }
+      : running.proof
+        ? { label: proofStage ?? "Running Proof…", view: "proof" }
+        : scanning
+          ? { label: "Scanning this PC…", view: "pc" }
+          : running.download
+            ? { label: `Downloading model${pct(download)}`, view: "models" }
+            : running.engine_install
+              ? { label: `Installing llama.cpp${pct(engineProgress)}`, view: "settings" }
+              : null;
   const active = saved.sessions[saved.active];
   const chats = [...saved.sessions].sort((a, b) => b.updated - a.updated);
   const icon = { size: 16, strokeWidth: 1.75 };
@@ -176,20 +190,32 @@ export function Sidebar() {
           <ChatRow key={chat.id} id={chat.id} title={chat.title} updated={chat.updated} active={chat.id === active?.id && view === "chat"} running={running.chat_session === chat.id} />
         ))}
       </div>
-      <div className="-mx-2.5 mt-2 flex items-center gap-1.5 border-t border-line px-2.5 pt-2 text-[12.5px] text-text-2">
-        <button
-          type="button"
-          aria-current={view === "pc" ? "page" : undefined}
-          onClick={() => setView("pc")}
-          title={`${machine.os} · ${machine.cores} cores`}
-          className={cx("flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left transition-colors hover:bg-hover hover:text-text", view === "pc" && "bg-sel text-text")}
-        >
-          <Cpu size={14} strokeWidth={1.75} className="flex-none" />
-          <span className="min-w-0 flex-1 truncate">This PC{machine.ram_bytes ? ` · ${Math.round(machine.ram_bytes / 1e9)} GB` : ""}</span>
-        </button>
-        <button type="button" aria-label="Settings" title={`Settings (${shortcut(",", platform)})`} onClick={() => setView("settings")} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-hover hover:text-text">
-          <Settings2 size={15} strokeWidth={1.75} />
-        </button>
+      <div className="-mx-2.5 mt-2 border-t border-line px-2.5 pt-2">
+        {activity && (
+          <button
+            type="button"
+            onClick={() => setView(activity.view)}
+            className="mb-1 flex h-7 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] text-text-2 transition-colors hover:bg-hover hover:text-text"
+          >
+            <span aria-hidden className="h-1.5 w-1.5 flex-none animate-pulse rounded-full bg-text" />
+            <span className="min-w-0 flex-1 truncate">{activity.label}</span>
+          </button>
+        )}
+        <div className="flex items-center gap-1.5 text-[12.5px] text-text-2">
+          <button
+            type="button"
+            aria-current={view === "pc" ? "page" : undefined}
+            onClick={() => setView("pc")}
+            title={`${machine.os} · ${machine.cores} cores`}
+            className={cx("flex h-8 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left transition-colors hover:bg-hover hover:text-text", view === "pc" && "bg-sel text-text")}
+          >
+            <Cpu size={14} strokeWidth={1.75} className="flex-none" />
+            <span className="min-w-0 flex-1 truncate">This PC{machine.ram_bytes ? ` · ${Math.round(machine.ram_bytes / 1e9)} GB` : ""}</span>
+          </button>
+          <button type="button" aria-label="Settings" title={`Settings (${shortcut(",", platform)})`} onClick={() => setView("settings")} className="grid h-8 w-8 place-items-center rounded-lg hover:bg-hover hover:text-text">
+            <Settings2 size={15} strokeWidth={1.75} />
+          </button>
+        </div>
       </div>
     </aside>
   );
