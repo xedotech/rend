@@ -119,6 +119,12 @@ const engineName = (role: Turn["role"]) => (role === "external" ? "llama.cpp" : 
 /** Reasoning models (Qwen3) write `<think>…</think>` before the answer. */
 function splitThinking(text: string): { thinking: string | null; answer: string; done: boolean } {
   const start = text.indexOf("<think>");
+  const close = text.indexOf("</think>");
+  // With thinking switched off the model may still close the empty block.
+  if (close !== -1 && (start === -1 || start > close)) {
+    const before = text.slice(0, close).trim();
+    return { thinking: before || null, answer: text.slice(close + 8).trim(), done: true };
+  }
   if (start === -1 || text.slice(0, start).trim()) return { thinking: null, answer: text, done: true };
   const end = text.indexOf("</think>", start);
   if (end === -1) return { thinking: text.slice(start + 7).trim(), answer: "", done: false };

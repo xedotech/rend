@@ -225,11 +225,24 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, text: String) -> Reply<S
     inner.saved.active_session(now);
     let index = inner.saved.active;
     let session_id = inner.saved.sessions[index].id;
+    // Qwen3 reasons in a <think> block before answering unless the answer
+    // starts with an empty one, which is its own template's "thinking off".
+    // At a second or more per token on a PC like this, that reasoning costs
+    // minutes and can use up the whole answer length, so chat answers directly.
+    let skip_thinking = matches!(
+        library::inspect(Path::new(&model)),
+        library::ModelKind::Model { ref architecture, .. } if architecture == "qwen3"
+    );
+    let answer_start = if skip_thinking {
+        "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+    } else {
+        "<|im_start|>assistant\n"
+    };
     let run = match inner.saved.engine {
         EngineChoice::Rend => {
             // Only the current question: the Rend engine reads prompts at a few
             // seconds per token, so earlier turns would take minutes.
-            let prompt = format!("<|im_start|>user\n{input}<|im_end|>\n<|im_start|>assistant\n");
+            let prompt = format!("<|im_start|>user\n{input}<|im_end|>\n{answer_start}");
             chat_run::start_rend(
                 PathBuf::from(&model),
                 prompt,
@@ -262,18 +275,33 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, text: String) -> Reply<S
                 .take(keep)
                 .collect();
             let mut prompt = String::new();
-            for turn in earlier.into_iter().rev() {
-                let who = if turn.role == Role::User {
-                    "User"
-                } else {
-                    "Assistant"
-                };
-                prompt.push_str(&format!("{who}: {}\n", turn.text));
-            }
-            if prompt.is_empty() {
-                prompt = input.clone();
+            if skip_thinking {
+                // Qwen3 needs its own chat format for the "thinking off" switch.
+                for turn in earlier.into_iter().rev() {
+                    let who = if turn.role == Role::User {
+                        "user"
+                    } else {
+                        "assistant"
+                    };
+                    prompt.push_str(&format!("<|im_start|>{who}\n{}<|im_end|>\n", turn.text));
+                }
+                prompt.push_str(&format!(
+                    "<|im_start|>user\n{input}<|im_end|>\n{answer_start}"
+                ));
             } else {
-                prompt.push_str(&format!("User: {input}\nAssistant:"));
+                for turn in earlier.into_iter().rev() {
+                    let who = if turn.role == Role::User {
+                        "User"
+                    } else {
+                        "Assistant"
+                    };
+                    prompt.push_str(&format!("{who}: {}\n", turn.text));
+                }
+                if prompt.is_empty() {
+                    prompt = input.clone();
+                } else {
+                    prompt.push_str(&format!("User: {input}\nAssistant:"));
+                }
             }
             chat_run::start_external(chat_run::ExternalRequest {
                 engine,

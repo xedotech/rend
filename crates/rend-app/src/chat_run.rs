@@ -66,9 +66,15 @@ pub fn start_rend(
             let started = Instant::now();
             let event = match rend_decode(&model, &prompt, max_tokens, &tracker, &stop, &tx) {
                 Ok(tokens) => ChatEvent::Finished(format!(
-                    "{tokens} tokens · {} · held at most {}",
+                    "{tokens} tokens · {} · held at most {}{}",
                     duration(started.elapsed()),
-                    bytes(tracker.peak())
+                    bytes(tracker.peak()),
+                    // Hitting the cap means the reply was cut, not finished.
+                    if tokens >= max_tokens {
+                        " · cut off at the answer length"
+                    } else {
+                        ""
+                    }
                 )),
                 Err(_) if stop.load(Ordering::Relaxed) => {
                     ChatEvent::Failed("Answer stopped.".into())
