@@ -16,6 +16,9 @@ mod store;
 mod system;
 
 fn main() {
+    // Answers and Proof runs are work the user waits on; keep Windows from
+    // throttling them as a background app.
+    rend_core::power::run_at_full_speed();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app::AppState::load())

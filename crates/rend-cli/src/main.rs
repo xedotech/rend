@@ -19,6 +19,7 @@ mod tokenizer_probe;
 mod winjob;
 
 fn main() -> ExitCode {
+    rend_core::power::run_at_full_speed();
     let args = env::args().skip(1).collect::<Vec<_>>();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,

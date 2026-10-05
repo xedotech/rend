@@ -8,6 +8,7 @@ pub mod license;
 pub mod mmap;
 pub mod models;
 pub mod paths;
+pub mod power;
 pub mod proof;
 pub mod quant_window;
 pub mod qwen_window;
