@@ -467,6 +467,17 @@ fn worker_loop(shared: std::sync::Arc<PoolShared>) {
 /// Cumulative wall time inside [`WindowModel::matvec`], for diagnostics.
 static MATVEC_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MATVEC_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Of `MATVEC_NANOS`: time inside the row kernels (the rest is setup).
+static MATVEC_RUN_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Setup stage timers: [lookup+checks, activation quantization, outputs, prefetch hint].
+pub static SETUP_STAGE_NANOS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Nanoseconds spent running row kernels (excluding per-call setup).
+pub fn matvec_run_nanos() -> u64 {
+    MATVEC_RUN_NANOS.swap(0, Ordering::Relaxed)
+}
 
 /// Total nanoseconds spent inside matvec calls so far, plus call count.
 /// Process-global diagnostic; not part of the budget contract.
@@ -632,6 +643,7 @@ impl WindowModel {
         let _matvec_timer = Instant::now();
         MATVEC_CALLS.fetch_add(names.len() as u64, Ordering::Relaxed);
         let positions = inputs.len();
+        let stage = Instant::now();
         let mut tensors = Vec::with_capacity(names.len());
         let mut types = Vec::with_capacity(names.len());
         for name in names {
@@ -661,6 +673,8 @@ impl WindowModel {
             }
             return Ok(grouped);
         }
+        SETUP_STAGE_NANOS[0].fetch_add(stage.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        let stage = Instant::now();
         let mut acts = Vec::with_capacity(positions);
         let mut act_leases = Vec::with_capacity(positions);
         if self.reference_activation_rounding && types.iter().all(|&t| t != 0) {
@@ -676,6 +690,8 @@ impl WindowModel {
                 owned_inputs.push(std::sync::Arc::new(input.to_vec()));
             }
         }
+        SETUP_STAGE_NANOS[1].fetch_add(stage.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        let stage = Instant::now();
         let mut tensor_rows = Vec::with_capacity(tensors.len());
         let mut row_starts = Vec::with_capacity(tensors.len());
         let mut outputs = Vec::with_capacity(tensors.len());
@@ -704,6 +720,8 @@ impl WindowModel {
             outputs.push(out);
             leases.push(lease);
         }
+        SETUP_STAGE_NANOS[2].fetch_add(stage.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        let stage = Instant::now();
         // Off-thread read-ahead of every row this call will touch: cold or
         // evicted pages start arriving now, and compute never waits on the
         // hint itself.
@@ -712,6 +730,7 @@ impl WindowModel {
                 m.prefetch_async(tr.tensor.offset, tr.rows * tr.row_bytes);
             }
         }
+        SETUP_STAGE_NANOS[3].fetch_add(stage.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let threads = matvec_threads(flat_rows, columns);
         let map = self.map.as_deref().map(crate::mmap::MappedFile::as_slice);
         // Owned scratch bytes are only needed when there is no mapping;
@@ -725,6 +744,7 @@ impl WindowModel {
         } else {
             None
         };
+        let run_timer = Instant::now();
         if threads > 1 && self.pool.workers() > 0 {
             // Row outputs are independent, so parallel chunks are
             // bit-for-bit identical to the serial order.
@@ -806,6 +826,7 @@ impl WindowModel {
                 }
             }
         }
+        MATVEC_RUN_NANOS.fetch_add(run_timer.elapsed().as_nanos() as u64, Ordering::Relaxed);
         MATVEC_NANOS.fetch_add(_matvec_timer.elapsed().as_nanos() as u64, Ordering::Relaxed);
         drop(act_leases);
         Ok(outputs
@@ -1054,21 +1075,15 @@ fn quantize_activation_union<'a>(
             let mut qs = vec![0_i8; input.len()];
             let mut d8 = vec![0_f32; blocks];
             let mut sums = vec![0_f32; if with_sums { blocks } else { 0 }];
-            for (b, source) in input.as_chunks::<32>().0.iter().enumerate() {
-                let amax = source.iter().fold(0_f32, |m, v| m.max(v.abs()));
-                let d = amax / 127.0;
-                let id = if amax != 0.0 { 127.0 / amax } else { 0.0 };
-                let target = &mut qs[b * 32..b * 32 + 32];
-                let mut sum = 0_i32;
-                for (t, &v) in target.iter_mut().zip(source) {
-                    *t = (v * id).round_ties_even() as i8;
-                    sum += *t as i32;
-                }
-                d8[b] = f16_to_f32(f32_to_f16_bits(d));
-                if with_sums {
-                    sums[b] = f16_to_f32(f32_to_f16_bits(d * sum as f32));
-                }
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 (which implies SSE4.1) was just detected.
+                unsafe { q8_blocks_avx2(input, &mut qs, &mut d8, &mut sums) };
+            } else {
+                q8_blocks(input, &mut qs, &mut d8, &mut sums);
             }
+            #[cfg(not(target_arch = "x86_64"))]
+            q8_blocks(input, &mut qs, &mut d8, &mut sums);
             let bytes = qs.len() + 4 * (d8.len() + sums.len());
             let lease = budget
                 .try_admit(Material::Activations, bytes as u64)
@@ -1083,27 +1098,15 @@ fn quantize_activation_union<'a>(
             let mut qs = vec![0_i8; input.len()];
             let mut d8 = vec![0_f32; blocks];
             let mut bsums = vec![0_i32; blocks * 16];
-            for (b, source) in input.as_chunks::<256>().0.iter().enumerate() {
-                let (mut amax, mut max) = (0_f32, 0_f32);
-                for &v in source {
-                    if v.abs() > amax {
-                        amax = v.abs();
-                        max = v;
-                    }
-                }
-                if amax == 0.0 {
-                    continue;
-                }
-                let iscale = -127.0 / max;
-                let target = &mut qs[b * 256..b * 256 + 256];
-                for (t, &v) in target.iter_mut().zip(source) {
-                    *t = ((iscale * v).round_ties_even() as i32).min(127) as i8;
-                }
-                for m in 0..16 {
-                    bsums[b * 16 + m] = target[m * 16..m * 16 + 16].iter().map(|&v| v as i32).sum();
-                }
-                d8[b] = 1.0 / iscale;
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx2") {
+                // SAFETY: AVX2 (which implies SSE4.1) was just detected.
+                unsafe { q8k_blocks_avx2(input, &mut qs, &mut d8, &mut bsums) };
+            } else {
+                q8k_blocks(input, &mut qs, &mut d8, &mut bsums);
             }
+            #[cfg(not(target_arch = "x86_64"))]
+            q8k_blocks(input, &mut qs, &mut d8, &mut bsums);
             let bytes = qs.len() + 4 * (d8.len() + bsums.len());
             let lease = budget
                 .try_admit(Material::Activations, bytes as u64)
@@ -1114,6 +1117,74 @@ fn quantize_activation_union<'a>(
             "GGML type {weight_type} has no reference activation kernel"
         )),
     }
+}
+
+/// Q8_0 activation blocks (plus Q8_1 sums when `sums` is non-empty).
+/// Compiled twice: plain, and with AVX2 enabled so `round_ties_even`
+/// becomes one rounding instruction instead of a library call per value
+/// (the default x86_64 target has no SSE4.1). Same results either way.
+#[inline(always)]
+fn q8_blocks(input: &[f32], qs: &mut [i8], d8: &mut [f32], sums: &mut [f32]) {
+    let with_sums = !sums.is_empty();
+    for (b, source) in input.as_chunks::<32>().0.iter().enumerate() {
+        let amax = source.iter().fold(0_f32, |m, v| m.max(v.abs()));
+        let d = amax / 127.0;
+        let id = if amax != 0.0 { 127.0 / amax } else { 0.0 };
+        let target = &mut qs[b * 32..b * 32 + 32];
+        let mut sum = 0_i32;
+        for (t, &v) in target.iter_mut().zip(source) {
+            *t = (v * id).round_ties_even() as i8;
+            sum += *t as i32;
+        }
+        d8[b] = f16_to_f32(f32_to_f16_bits(d));
+        if with_sums {
+            sums[b] = f16_to_f32(f32_to_f16_bits(d * sum as f32));
+        }
+    }
+}
+
+/// [`q8_blocks`] compiled for AVX2.
+///
+/// SAFETY: the CPU must support AVX2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn q8_blocks_avx2(input: &[f32], qs: &mut [i8], d8: &mut [f32], sums: &mut [f32]) {
+    q8_blocks(input, qs, d8, sums);
+}
+
+/// Q8_K activation super-blocks; compiled twice like [`q8_blocks`].
+#[inline(always)]
+fn q8k_blocks(input: &[f32], qs: &mut [i8], d8: &mut [f32], bsums: &mut [i32]) {
+    for (b, source) in input.as_chunks::<256>().0.iter().enumerate() {
+        let (mut amax, mut max) = (0_f32, 0_f32);
+        for &v in source {
+            if v.abs() > amax {
+                amax = v.abs();
+                max = v;
+            }
+        }
+        if amax == 0.0 {
+            continue;
+        }
+        let iscale = -127.0 / max;
+        let target = &mut qs[b * 256..b * 256 + 256];
+        for (t, &v) in target.iter_mut().zip(source) {
+            *t = ((iscale * v).round_ties_even() as i32).min(127) as i8;
+        }
+        for m in 0..16 {
+            bsums[b * 16 + m] = target[m * 16..m * 16 + 16].iter().map(|&v| v as i32).sum();
+        }
+        d8[b] = 1.0 / iscale;
+    }
+}
+
+/// [`q8k_blocks`] compiled for AVX2.
+///
+/// SAFETY: the CPU must support AVX2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn q8k_blocks_avx2(input: &[f32], qs: &mut [i8], d8: &mut [f32], bsums: &mut [i32]) {
+    q8k_blocks(input, qs, d8, bsums);
 }
 
 // IEEE binary32 -> binary16 with round-half-even, matching the pinned

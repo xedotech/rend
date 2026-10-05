@@ -84,12 +84,45 @@ fn main() {
     }
 
     // A real decode, for comparison with the matvec sum.
-    let prompt = [9707usize, 11, 1879, 374, 264];
+    let prompt = [9707usize];
     quant_window::reset_matvec_stats();
+    let _ = quant_window::matvec_run_nanos();
+    for v in &quant_window::SETUP_STAGE_NANOS {
+        v.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+    let _ = qwen_window::phases::take();
     let t0 = Instant::now();
     let result = qwen_window::generate_greedy(&mut model, &prompt, 17, &budget, &cancel).unwrap();
     let wall = t0.elapsed().as_secs_f64();
     let (mv_ns, calls) = quant_window::matvec_stats();
+    let run_ns = quant_window::matvec_run_nanos();
+    let n = result.token_ids.len() as f64;
+    for (name, v) in ["lookup+checks", "quantize", "outputs", "prefetch"]
+        .iter()
+        .zip(&quant_window::SETUP_STAGE_NANOS)
+    {
+        println!(
+            "  setup {name:<14} {:.1} ms per token",
+            v.swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1e6 / n
+        );
+    }
+    println!(
+        "  matvec: kernels {:.1} ms per token, setup/other {:.1} ms per token",
+        run_ns as f64 / 1e6 / n,
+        (mv_ns - run_ns) as f64 / 1e6 / n
+    );
+    let mut layer_total = 0.0;
+    for (name, ns) in qwen_window::phases::take() {
+        println!(
+            "  phase {name:<30} {:>6.1} ms per token",
+            ns as f64 / 1e6 / n
+        );
+        layer_total += ns as f64 / 1e6 / n;
+    }
+    println!(
+        "  phases total {layer_total:.1} ms per token; whole step {:.1} ms per token",
+        wall * 1e3 / n
+    );
     println!(
         "real run: {} tokens in {:.2} s; inside matvec {:.2} s ({:.0}%), {} matvec calls",
         result.token_ids.len(),
