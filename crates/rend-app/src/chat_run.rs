@@ -105,6 +105,31 @@ pub fn explain_rend_error(error: &str, limit_bytes: u64) -> String {
     }
 }
 
+/// The last model's tokenizer, kept between answers: loading one parses
+/// ~151k vocabulary entries and merges (about a second), while the model
+/// itself reopens in milliseconds. Keyed by path, size and modified time,
+/// so a replaced file is reloaded.
+fn cached_tokenizer(
+    model: &quant_window::WindowModel,
+    path: &Path,
+) -> Result<Arc<GgufBpe>, String> {
+    type Key = (PathBuf, u64, Option<std::time::SystemTime>);
+    static CACHE: Mutex<Option<(Key, Arc<GgufBpe>)>> = Mutex::new(None);
+    let meta = std::fs::metadata(path).map_err(|e| format!("Couldn't read the model file: {e}"))?;
+    let key: Key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    let mut cache = CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached, tokenizer)) = cache.as_ref() {
+        if *cached == key {
+            return Ok(tokenizer.clone());
+        }
+    }
+    let tokenizer = Arc::new(GgufBpe::load(model.index(), path)?);
+    *cache = Some((key, tokenizer.clone()));
+    Ok(tokenizer)
+}
+
 fn rend_decode(
     model_path: &Path,
     prompt: &str,
@@ -121,7 +146,7 @@ fn rend_decode(
         ));
     }
     model.set_reference_activation_rounding(true);
-    let tokenizer = GgufBpe::load(model.index(), model_path)?;
+    let tokenizer = cached_tokenizer(&model, model_path)?;
     let ids: Vec<usize> = tokenizer
         .encode(prompt)?
         .into_iter()
