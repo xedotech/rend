@@ -1,0 +1,25 @@
+Rend · This PC · Windows 11 (build 22621) · x86_64 · scanned in 0.5 s
+Nothing was changed. This is a read-only scan.
+
+Findings
+  [Worth a look  ] 8 GB leaves little room once a browser and an app are open
+    Several heavy programs at once will push memory to the disk.
+    Next: Close programs you're not using. If this PC allows it, adding memory helps everything at once.
+  [Note          ] No dedicated GPU memory — games and Rend's AI run on the CPU/integrated graphics
+    Graphics shares ordinary memory with everything else.
+    Next: Normal for thin laptops; it limits heavy 3D and AI work.
+
+Facts
+  Processor  Intel(R) Core(TM) i5-7300U CPU @ 2.60GHz · 4 logical (2 physical) · 2712 MHz base · 2611 MHz now · SSE4.2 AVX AVX2 FMA
+  Memory     7.9 GiB total · 1.8 GiB free · 76% in use · page file C:\pagefile.sys
+  C:         fixed NTFS · 85.1 GiB free of 237.7 GiB · system
+  Graphics   Intel(R) HD Graphics 620 · driver 31.0.101.2140 · 11-5-2025
+  Power      Balanced · on battery, 95%
+  Right now  CPU 30% · 330 processes · 9 startup apps enabled · up 0 days
+    busiest: Devin.exe (11%) · largest: Devin.exe (1.6 GiB)
+  Runtime    WebView2 present · not administrator
+
+Notes
+  Temperatures are not readable without admin or vendor tools on Windows; the CPU speed reading is the only throttle signal.
+  Rend is not running as administrator — some sensors stay hidden.
+

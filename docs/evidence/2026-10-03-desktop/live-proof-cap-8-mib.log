@@ -1,0 +1,11 @@
+command: rend perf-launch --cap-mib 8 -- rend ai --engine rend --raw --budget-mib 8 --model <LOCALAPPDATA>\Rend\models\qwen2.5-0.5b-instruct-q3_k_m.gguf --prompt "The capital of France is" --max-tokens 4
+exit: 1
+wall: 7 s
+--- stdout ---
+
+--- stderr ---
+note: experimental Rend engine is greedy-only; ignoring --temp
+memory allocation of 1372758 bytes failed
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+rend perf-launch: kernel peak committed 8306688 bytes under 8388608-byte Job Object commit cap; elapsed 6.919s
+rend: workload exited 3221226505 under the memory cap

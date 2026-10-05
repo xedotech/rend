@@ -1,0 +1,13 @@
+llama.cpp b11160 (-no-cnv): cap 2048 MiB, exit 0, wall 1.7 s, kernel peak commit 323,096,576 B, output [Paris. It is]
+--- stderr (tail) ---
+0.01.356.100 I generate: n_ctx = 512, n_batch = 32, n_predict = 4, n_keep = 0
+0.01.356.101 I 
+0.01.510.777 I common_perf_print:    sampling time =       2.14 ms
+0.01.510.846 I common_perf_print:    samplers time =       0.96 ms /     9 tokens
+0.01.510.853 I common_perf_print:        load time =     590.75 ms
+0.01.510.856 I common_perf_print: prompt eval time =      73.26 ms /     5 tokens (   14.65 ms per token,    68.25 tokens per second)
+0.01.510.866 I common_perf_print:        eval time =      79.04 ms /     3 runs   (   26.35 ms per token,    37.95 tokens per second)
+0.01.510.906 I common_perf_print:       total time =     154.96 ms /     8 tokens
+0.01.510.910 I common_perf_print: unaccounted time =       0.51 ms /   0.3 %      (total - sampling - prompt eval - eval) / (total)
+0.01.510.911 I common_perf_print:    graphs reused =          2
+rend perf-launch: kernel peak committed 323096576 bytes under 2147483648-byte Job Object commit cap; elapsed 1.662s

@@ -1,0 +1,11 @@
+command: rend perf-launch --cap-mib 16 -- rend ai --engine rend --raw --budget-mib 16 --model <LOCALAPPDATA>\Rend\models\qwen2.5-0.5b-instruct-q3_k_m.gguf --prompt "The capital of France is" --max-tokens 4
+exit: 0
+wall: 15.4 s
+--- stdout ---
+ Paris, and it
+
+--- stderr ---
+note: experimental Rend engine is greedy-only; ignoring --temp
+Rend engine (experimental): 4 tokens in 9.7s (0.41 tok/s), KV 98304 bytes, owner peak 972784 bytes. Scalar row-window decode; enforcement composes via `perf-launch --cap-mib`.
+rend-stats tokens=4 seconds=9.746 owner_peak=972784 limit=16777216 weights=262144 kv=98304 activations=612336
+rend perf-launch: kernel peak committed 10838016 bytes under 16777216-byte Job Object commit cap; elapsed 13.743s

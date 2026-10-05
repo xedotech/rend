@@ -9,9 +9,21 @@ publish = false
 name = "rend-desktop"
 path = "src/main.rs"
 
+[features]
+# Serves the built interface (ui/dist) from inside the binary. Turn it off
+# (`--no-default-features`) to load the live Vite server at localhost:5173.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
 [dependencies]
 rend-core = { path = "../rend-core" }
-eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]

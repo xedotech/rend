@@ -1,0 +1,102 @@
+﻿**********************
+Windows PowerShell transcript start
+Start time: 20261004015601
+Username: DESKTOP-R400EG5\THIS PC
+RunAs User: DESKTOP-R400EG5\THIS PC
+Configuration Name: 
+Machine: DESKTOP-R400EG5 (Microsoft Windows NT 10.0.22621.0)
+Host Application: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File docs\evidence\2026-10-04-installer-windows\smoke.ps1
+Process ID: 14112
+PSVersion: 5.1.22621.4249
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.22621.4249
+BuildVersion: 10.0.22621.4249
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+setup: C:\Users\THIS PC\Desktop\rend\dist\installers\Rend_0.1.0_x64-setup.exe
+
+
+Length        : 2591210
+LastWriteTime : 10/4/2026 1:43:51 AM
+
+
+
+SHA256: 217B75528F7137483CA0B35DE56CCD4427AB73EADCD3E97FB7B95A5B2BD6AC2B
+install dir: C:\Users\Public\rend-install
+  PASS: install dir absent before install
+REND_STATE_FILE: C:\Users\Public\rend-install-state\state.json
+
+=== step 1: C:\Users\THIS PC\Desktop\rend\dist\installers\Rend_0.1.0_x64-setup.exe /S /D=C:\Users\Public\rend-install
+installer exit code: 0
+  PASS: installer exited 0
+  PASS: install dir created
+
+=== step 2: files in C:\Users\Public\rend-install
+
+Name            Length
+----            ------
+rend-cli.exe    655872
+Rend.exe      10502656
+uninstall.exe    79225
+  PASS: Rend.exe present
+  PASS: rend-cli.exe present
+  PASS: uninstall.exe present
+  PASS: rend.exe (lowercase) absent
+
+=== step 3a: rend-cli.exe help
+
+help exit code: 0
+  PASS: rend-cli.exe help exit 0
+
+=== step 3b: rend-cli.exe proof capacity --plane vram --json
+
+proof vram exit code: 0 (recorded, not asserted)
+
+=== step 4: HKCU uninstall entries matching 'Rend'
+
+
+PSChildName     : Rend
+DisplayName     : Rend
+DisplayVersion  : 0.1.0
+InstallLocation : "C:\Users\Public\rend-install"
+UninstallString : "C:\Users\Public\rend-install\uninstall.exe"
+matching entries: 1 (recorded, not asserted)
+
+=== step 4b: Rend.lnk shortcuts
+  C:\Users\THIS PC\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Rend.lnk -> C:\Users\Public\rend-install\Rend.exe
+  PASS: shortcut C:\Users\THIS PC\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Rend.lnk targets C:\Users\Public\rend-install\Rend.exe
+  C:\Users\THIS PC\Desktop\Rend.lnk -> C:\Users\Public\rend-install\Rend.exe
+  PASS: shortcut C:\Users\THIS PC\Desktop\Rend.lnk targets C:\Users\Public\rend-install\Rend.exe
+
+=== step 5: launch Rend.exe
+pid 17540, HasExited=False
+  PASS: Rend.exe still running after 8 s
+MainWindowHandle: 3606796
+window rect: 129,9 1684x994
+screenshot saved via PrintWindow(PW_RENDERFULLCONTENT) : C:\Users\THIS PC\Desktop\rend\docs\evidence\2026-10-04-installer-windows\01-installed-app.png
+
+=== step 6: stop Rend.exe
+  PASS: Rend.exe stopped
+
+=== step 7: uninstall.exe /S
+uninstaller exit code: 0
+  PASS: Rend.exe removed by uninstall
+install dir fully removed
+matching uninstall entries after uninstall: 0 (recorded, not asserted)
+
+
+=== step 7b: Rend.lnk shortcuts after uninstall
+  PASS: shortcut C:\Users\THIS PC\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Rend.lnk removed by uninstall
+  PASS: shortcut C:\Users\THIS PC\Desktop\Rend.lnk removed by uninstall
+
+=== cleanup
+state dir removed: True
+
+SMOKE_RESULT: PASS
+**********************
+Windows PowerShell transcript end
+End time: 20261004015624
+**********************

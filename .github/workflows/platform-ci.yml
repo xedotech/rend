@@ -4,6 +4,19 @@ on:
   push:
     branches: [main, "codex/**"]
   pull_request:
+  # macOS minutes bill at 10x on private repos, so automatic runs cover
+  # Linux and Windows; start a run by hand (Actions tab) to include macOS.
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also build and launch the macOS app
+        type: boolean
+        default: true
+
+# A newer push to the same branch or PR replaces the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   workspace:
@@ -12,16 +25,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.macos && '["ubuntu-24.04", "windows-latest", "macos-latest"]' || '["ubuntu-24.04", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Current toolchain
         run: rustup update stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: crates/rend-app/ui/package-lock.json
       - name: Linux desktop dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
       - name: Rust formatting
         run: cargo fmt --all --check
+      # The desktop binary embeds ui/dist, so the interface is built first.
+      - name: Desktop interface typecheck and build
+        run: |
+          npm ci --prefix crates/rend-app/ui
+          npm run build --prefix crates/rend-app/ui
       - name: Full workspace tests
         run: cargo test --workspace --locked
       - name: Full workspace build
@@ -74,4 +97,61 @@ jobs:
         with:
           name: Rend-macos-unsigned-preview
           path: dist/Rend-macos-preview-*.zip
+          if-no-files-found: error
+      - name: Desktop installer
+        shell: bash
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: bash scripts/build-installer.sh
+      - name: Install, launch and uninstall on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist/installers/*-setup.exe | Select-Object -First 1).FullName
+          $dir = Join-Path $env:RUNNER_TEMP 'rend-install'
+          Start-Process $setup -ArgumentList '/S', "/D=$dir" -Wait
+          $names = @(Get-ChildItem -LiteralPath $dir -File | ForEach-Object Name)
+          foreach ($name in 'Rend.exe', 'rend-cli.exe', 'uninstall.exe') {
+            if ($names -cnotcontains $name) { throw "installer did not place $name; found: $names" }
+          }
+          if ($names -ccontains 'rend.exe') { throw 'rend.exe must never sit beside Rend.exe' }
+          & (Join-Path $dir 'rend-cli.exe') help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'installed rend-cli.exe failed' }
+          $app = Start-Process (Join-Path $dir 'Rend.exe') -PassThru
+          Start-Sleep -Seconds 8
+          if ($app.HasExited) { throw "installed Rend.exe exited early with $($app.ExitCode)" }
+          Stop-Process -Id $app.Id -Force
+          Start-Process (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
+          Start-Sleep -Seconds 5
+          if (Test-Path (Join-Path $dir 'Rend.exe')) { throw 'uninstall left Rend.exe behind' }
+          foreach ($lnk in (Join-Path ([Environment]::GetFolderPath('Programs')) 'Rend.lnk'), (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Rend.lnk')) {
+            if (Test-Path -LiteralPath $lnk) { throw "uninstall left $lnk behind" }
+          }
+      - name: Install, launch and remove the Linux installer in a clean container
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -i -v "$PWD/dist/installers:/artifacts:ro" ubuntu:24.04 bash -e <<'SMOKE'
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq /artifacts/*.deb xvfb xauth
+          rend help >/dev/null
+          xvfb-run -a bash -c 'Rend & pid=$!; sleep 8; kill -0 "$pid"; kill "$pid"; wait "$pid" || true'
+          apt-get remove -y -qq rend
+          if command -v Rend; then echo 'Rend still installed' >&2; exit 1; fi
+          SMOKE
+      - name: Launch the macOS app bundle
+        if: runner.os == 'macOS'
+        run: |
+          app=target/release/bundle/macos/Rend.app
+          "$app/Contents/MacOS/rend-cli" help >/dev/null
+          "$app/Contents/MacOS/Rend" & pid=$!
+          sleep 8
+          kill -0 "$pid"
+          kill "$pid"
+          hdiutil verify dist/installers/*.dmg
+      - name: Archive desktop installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: Rend-installer-${{ runner.os }}
+          path: dist/installers/*
           if-no-files-found: error

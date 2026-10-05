@@ -2,6 +2,17 @@
 
 The founder requires beginner-first use, from first launch through a local result and understandable Proof. [BEGINNER_UX.md](BEGINNER_UX.md) specifies the full guided journey, ordinary-language copy, error/no-gain states, accessibility and clean-host usability gate. This preview does **not** meet that gate.
 
-Five navigation views and a four-step explanatory onboarding guide compile on Windows. Chat streams output from a local external engine and holds up to eight in-memory sessions. Models scans a local folder, filters, downloads one pinned publisher GGUF and confirms deletion. Proof shows file-window metrics, VRAM SKIP, copy/export and in-memory history. GenPerf launches a program with an advisory toggle. Settings exposes a pinned on-demand Windows CPU engine, temperature, Boost (OFF by default), a watch folder and unverified license import. On one build PC the visible guide, Settings, Models and Proof were inspected, and headless backend tests streamed and stopped real chat. This is [local preview verification](WINDOWS_ENGINE_VERIFICATION.md), not a novice or clean-host usability result.
+**2026-10-03 rebuild.** The desktop app is now Tauri 2 with a React interface in a Codex-style monochrome design: a sidebar of chats, a composer-first Chat with a live memory panel, Proof, Models, Launch an app, Settings and a Ctrl/⌘ K palette. See [BEGINNER_UX.md](BEGINNER_UX.md) for what each does.
 
-Missing before parity with polished runners: restoration of interrupted guide progress, persistent chat history, richer model metadata and memory guidance, progress and recovery polish, robust chat format handling, file dialogs, keyboard/scalable-text access, tray integration, live MoE Proof, multi-platform installation and clean-machine novice QA. The guide does remember when it was closed. The model and engine download paths have checksum verification and cancellation, but only the Windows build-PC path has been tested.
+On one 8 GB Windows 11 PC, the release build streamed a Rend-engine answer with its live memory count, stopped an answer, ran Proof (fit at 16 MiB, didn't fit at 8 MiB) and got an answer from the llama.cpp engine, all driven through UI Automation. That is not a clean-host or novice result.
+
+Missing before parity with polished runners:
+
+- richer model metadata and memory guidance for more than one curated model;
+- multi-turn context for the Rend engine (it answers each question on its own, because it reads prompts at seconds per token);
+- tray integration and live MoE Proof;
+- a real screen-reader user (the web view exposes named controls, checked through UI Automation);
+- installation on Linux and macOS for this change;
+- clean-machine novice QA.
+
+The model and engine downloads have checksum verification and cancellation, but only the Windows build-PC path has been tested.

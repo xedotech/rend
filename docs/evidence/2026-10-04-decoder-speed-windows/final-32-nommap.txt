@@ -1,0 +1,6 @@
+Hello! How can I help you today?
+rend-token-ids [9707, 0, 2585, 646, 358, 1492, 498, 3351, 30, 151645]
+rend-matvec-stats calls=3202 total_ms=5979.3
+Rend engine (experimental): 10 tokens in 6.6s (1.52 tok/s), prompt 10 tokens in 3.1s (3.21 tok/s), decode 9 tokens in 3.5s (2.59 tok/s), KV 233472 bytes, owner peak 1107952 bytes. AVX2/mmap row-parallel decode (scalar fallback); enforcement composes via `perf-launch --cap-mib`.
+rend-stats tokens=10 seconds=6.593 prompt_s=3.114 decode_s=3.479 decode_toks=2.59 owner_peak=1107952 limit=67108864 weights=262144 kv=233472 activations=612336
+EXIT:0

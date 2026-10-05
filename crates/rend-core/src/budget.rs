@@ -33,6 +33,9 @@ pub struct BudgetTracker {
     current: AtomicU64,
     peak_resident: AtomicU64,
     materials: [AtomicU64; 6],
+    /// Per-material bytes captured when the overall peak was last raised.
+    /// Informative under concurrency, like `materials`.
+    peak_materials: [AtomicU64; 6],
 }
 
 impl BudgetTracker {
@@ -46,6 +49,7 @@ impl BudgetTracker {
             current: AtomicU64::new(0),
             peak_resident: AtomicU64::new(0),
             materials: array::from_fn(|_| AtomicU64::new(0)),
+            peak_materials: array::from_fn(|_| AtomicU64::new(0)),
         })
     }
     pub fn plane(&self) -> MemoryPlane {
@@ -62,6 +66,10 @@ impl BudgetTracker {
     }
     pub fn by_material(&self, material: Material) -> u64 {
         self.materials[material as usize].load(Ordering::Acquire)
+    }
+    /// Bytes this material held when the overall peak was reached.
+    pub fn peak_by_material(&self, material: Material) -> u64 {
+        self.peak_materials[material as usize].load(Ordering::Acquire)
     }
 
     pub fn try_admit(&self, material: Material, bytes: u64) -> Result<Lease<'_>, BudgetError> {
@@ -80,7 +88,11 @@ impl BudgetTracker {
                 .is_ok()
             {
                 self.materials[material as usize].fetch_add(bytes, Ordering::AcqRel);
-                self.peak_resident.fetch_max(next, Ordering::AcqRel);
+                if self.peak_resident.fetch_max(next, Ordering::AcqRel) < next {
+                    for (peak, held) in self.peak_materials.iter().zip(&self.materials) {
+                        peak.store(held.load(Ordering::Acquire), Ordering::Release);
+                    }
+                }
                 return Ok(Lease {
                     tracker: self,
                     material,
@@ -139,6 +151,19 @@ mod tests {
             (budget.current(), budget.peak(), budget.cm(200)),
             (20, 80, Some(2.5))
         );
+    }
+    #[test]
+    fn peak_breakdown_is_captured_at_the_peak() {
+        let budget = BudgetTracker::new(MemoryPlane::Dram, 100).unwrap();
+        let weights = budget.try_admit(Material::Weights, 60).unwrap();
+        let kv = budget.try_admit(Material::Kv, 20).unwrap();
+        drop(kv);
+        let _activations = budget.try_admit(Material::Activations, 10).unwrap();
+        assert_eq!(budget.peak(), 80);
+        assert_eq!(budget.peak_by_material(Material::Weights), 60);
+        assert_eq!(budget.peak_by_material(Material::Kv), 20);
+        assert_eq!(budget.peak_by_material(Material::Activations), 0);
+        drop(weights);
     }
     #[test]
     fn independent_planes_and_zero_denominator() {

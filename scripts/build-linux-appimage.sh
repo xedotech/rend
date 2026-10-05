@@ -8,6 +8,9 @@ case "$features" in
   *) echo 'FEATURES must be lean or gguf' >&2; exit 1 ;;
 esac
 command -v appimagetool >/dev/null || { echo 'install appimagetool' >&2; exit 1; }
+# The desktop binary embeds the built interface (crates/rend-app/ui/dist).
+[ -d crates/rend-app/ui/node_modules ] || npm ci --prefix crates/rend-app/ui
+npm run build --prefix crates/rend-app/ui
 cargo build --release -p rend-cli -p rend-app
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT HUP INT TERM

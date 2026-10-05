@@ -1,0 +1,7 @@
+note: experimental Rend engine is greedy-only; ignoring --temp
+<think>
+Okay, the user said "Say hi." I need to respond in
+rend-token-ids [151667, 198, 32313, 11, 279, 1196, 1053, 330, 45764, 15588, 1189, 358, 1184, 311, 5889, 304]
+rend-matvec-stats calls=8416 total_ms=7036.3
+Rend engine (experimental): 16 tokens in 8.2s (1.96 tok/s), prompt 10 tokens in 3.1s (3.22 tok/s), decode 15 tokens in 5.1s (2.96 tok/s), KV 2867200 bytes, owner peak 3485728 bytes. AVX2/mmap row-parallel decode (scalar fallback); enforcement composes via `perf-launch --cap-mib`.
+rend-stats tokens=16 seconds=8.168 prompt_s=3.106 decode_s=5.062 decode_toks=2.96 owner_peak=3485728 limit=67108864 weights=0 kv=2867200 activations=618528

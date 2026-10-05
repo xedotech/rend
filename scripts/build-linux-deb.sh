@@ -7,6 +7,9 @@ case "${FEATURES:-lean}" in
   *) echo 'FEATURES must be lean or gguf' >&2; exit 1 ;;
 esac
 command -v dpkg-deb >/dev/null || { echo 'install dpkg-deb' >&2; exit 1; }
+# The desktop binary embeds the built interface (crates/rend-app/ui/dist).
+[ -d crates/rend-app/ui/node_modules ] || npm ci --prefix crates/rend-app/ui
+npm run build --prefix crates/rend-app/ui
 cargo build --release -p rend-cli -p rend-app
 stage="$(mktemp -d)"
 metadata="$(mktemp -d)"
@@ -14,7 +17,7 @@ trap 'rm -rf "$stage" "$metadata"' EXIT HUP INT TERM
 mkdir -p "$stage/DEBIAN" "$stage/usr/bin" "$stage/usr/share/applications" "$stage/usr/share/icons/hicolor/256x256/apps" dist
 cp target/release/rend-desktop "$stage/usr/bin/Rend"
 cp target/release/rend "$stage/usr/bin/rend"
-cp assets/rend.png "$stage/usr/share/icons/hicolor/256x256/apps/rend.png"
+cp crates/rend-app/icons/128x128@2x.png "$stage/usr/share/icons/hicolor/256x256/apps/rend.png"
 mkdir -p "$metadata/debian"
 cat > "$metadata/debian/control" <<'EOF'
 Source: rend-preview
@@ -38,7 +41,7 @@ Package: rend-preview
 Version: 0.1.0
 Architecture: amd64
 Maintainer: Rend project <maintainer@example.invalid>
-Depends: $linked, libx11-6, libxkbcommon0, libwayland-client0, libgl1, libxcursor1, libxi6, libxrandr2
+Depends: $linked
 Description: Rend semantic residency preview (lean build)
 EOF
 cat > "$stage/usr/share/applications/rend.desktop" <<'EOF'

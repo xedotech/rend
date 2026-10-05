@@ -1,0 +1,41 @@
+Rend profile: ctx 512, batch 32, pacing nominal. Engine is external; no model capacity gain is claimed.
+0.00.591.997 I llama_completion: llama backend init
+0.00.592.005 I llama_completion: load the model and apply lora adapter, if any
+0.02.117.889 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the model. its type will be overridden
+1.16.777.632 I cmn          init: llama threadpool init, n_threads = 2
+1.58.243.665 I llama_completion: chat template is available, enabling conversation mode (disable it with -no-cnv)
+1.58.243.681 W *** User-specified prompt will pre-start conversation, did you mean to set --system-prompt (-sys) instead?
+1.58.249.294 I llama_completion: chat template example:
+<|im_start|>system
+You are a helpful assistant<|im_end|>
+<|im_start|>user
+Hello<|im_end|>
+<|im_start|>assistant
+Hi there<|im_end|>
+<|im_start|>user
+How are you?<|im_end|>
+<|im_start|>assistant
+
+1.58.249.372 I 
+1.58.250.411 I system_info: n_threads = 2 (n_threads_batch = 2) / 4 | CPU : SSE3 = 1 | SSSE3 = 1 | AVX = 1 | AVX2 = 1 | F16C = 1 | FMA = 1 | BMI2 = 1 | LLAMAFILE = 1 | OPENMP = 1 | REPACK = 1 | 
+1.58.250.417 I 
+1.58.313.666 I sampler seed: 2853111690
+1.58.313.710 I sampler params: 
+	repeat_last_n = 64, repeat_penalty = 1.000, frequency_penalty = 0.000, presence_penalty = 0.000
+	dry_multiplier = 0.000, dry_base = 1.750, dry_allowed_length = 2, dry_penalty_last_n = 64
+	top_k = 40, top_p = 0.950, min_p = 0.050, xtc_probability = 0.000, xtc_threshold = 0.100, typical_p = 1.000, top_n_sigma = -1.000, temp = 0.700
+	mirostat = 0, mirostat_lr = 0.100, mirostat_ent = 5.000, adaptive_target = -1.000, adaptive_decay = 0.900
+1.58.313.949 I sampler chain: logits -> ?penalties -> ?dry -> ?top-n-sigma -> top-k -> ?typical -> top-p -> min-p -> ?xtc -> temp-ext -> dist 
+1.58.313.954 I generate: n_ctx = 512, n_batch = 32, n_predict = 16, n_keep = 0
+1.58.313.954 I 
+<think>
+Okay, the user wants an explanation of why the sky is blue in
+
+2.15.196.395 I common_perf_print:    sampling time =      48.52 ms
+2.15.209.734 I common_perf_print:    samplers time =      32.36 ms /    35 tokens
+2.15.209.747 I common_perf_print:        load time =  116421.98 ms
+2.15.219.695 I common_perf_print: prompt eval time =    2258.30 ms /    19 tokens (  118.86 ms per token,     8.41 tokens per second)
+2.15.219.707 I common_perf_print:        eval time =   14407.35 ms /    15 runs   (  960.49 ms per token,     1.04 tokens per second)
+2.15.219.731 I common_perf_print:       total time =   16966.57 ms /    34 tokens
+2.15.219.738 I common_perf_print: unaccounted time =     252.41 ms /   1.5 %      (total - sampling - prompt eval - eval) / (total)
+2.15.219.739 I common_perf_print:    graphs reused =         14

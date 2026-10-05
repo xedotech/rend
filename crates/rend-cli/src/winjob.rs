@@ -22,6 +22,7 @@ const STD_INPUT_HANDLE: DWORD = -10i32 as DWORD;
 const STD_OUTPUT_HANDLE: DWORD = -11i32 as DWORD;
 const STD_ERROR_HANDLE: DWORD = -12i32 as DWORD;
 const JOB_OBJECT_LIMIT_PROCESS_MEMORY: DWORD = 0x0000_0100;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: DWORD = 0x0000_2000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: i32 = 9;
 
 #[repr(C)]
@@ -114,6 +115,7 @@ extern "system" {
     fn ResumeThread(thread: HANDLE) -> DWORD;
     fn WaitForSingleObject(handle: HANDLE, ms: DWORD) -> DWORD;
     fn GetExitCodeProcess(process: HANDLE, code: *mut DWORD) -> BOOL;
+    fn TerminateProcess(process: HANDLE, code: u32) -> BOOL;
     fn CloseHandle(handle: HANDLE) -> BOOL;
     fn GetLastError() -> DWORD;
     fn GetStdHandle(which: DWORD) -> HANDLE;
@@ -168,7 +170,10 @@ pub fn run_capped(cmd_line: &str, limit_bytes: u64) -> Result<JobRun, String> {
             return Err(format!("CreateJobObjectW failed: {}", GetLastError()));
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        // KILL_ON_JOB_CLOSE means a killed perf-launch takes the workload
+        // with it: closing the job's last handle ends every process in it.
+        info.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         info.ProcessMemoryLimit = limit_bytes as SIZE_T;
         if SetInformationJobObject(
             job,
@@ -209,6 +214,9 @@ pub fn run_capped(cmd_line: &str, limit_bytes: u64) -> Result<JobRun, String> {
         }
         if AssignProcessToJobObject(job, pi.hProcess) == 0 {
             let e = GetLastError();
+            // The child is still suspended; close-without-terminate would
+            // leak a frozen process that never gets a chance to run.
+            TerminateProcess(pi.hProcess, 1);
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
             CloseHandle(job);
@@ -221,7 +229,12 @@ pub fn run_capped(cmd_line: &str, limit_bytes: u64) -> Result<JobRun, String> {
         WaitForSingleObject(pi.hProcess, INFINITE);
         let elapsed = t0.elapsed().as_secs_f64();
         let mut code: DWORD = 0;
-        GetExitCodeProcess(pi.hProcess, &mut code);
+        if GetExitCodeProcess(pi.hProcess, &mut code) == 0 {
+            let e = GetLastError();
+            CloseHandle(pi.hProcess);
+            CloseHandle(job);
+            return Err(format!("GetExitCodeProcess failed: {e}"));
+        }
         CloseHandle(pi.hProcess);
 
         let mut out: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
