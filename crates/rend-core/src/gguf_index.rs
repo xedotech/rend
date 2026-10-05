@@ -60,8 +60,19 @@ pub struct TokenArrayInfo {
 }
 
 pub fn read_index(path: &Path) -> Result<Index, String> {
+    read_from(open_buffered(path)?)
+}
+
+/// The GGUF parsers read many 4- and 8-byte fields; straight from a `File`
+/// each one is a system call (~800k per tokenizer load, seconds of start-up).
+/// 64 KiB keeps that to a few hundred reads while adding little to the
+/// committed memory an enforced Proof limit counts.
+pub const READ_BUFFER: usize = 64 << 10;
+
+/// Opens `path` behind a [`READ_BUFFER`]-sized read buffer.
+pub fn open_buffered(path: &Path) -> Result<std::io::BufReader<File>, String> {
     let file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
-    read_from(file)
+    Ok(std::io::BufReader::with_capacity(READ_BUFFER, file))
 }
 
 pub fn read_token<R: Read + Seek>(
@@ -500,8 +511,11 @@ impl<R: Read + Seek> Reader<R> {
         if end > self.file_bytes || end > MAX_METADATA_BYTES {
             return Err("GGUF metadata is truncated or exceeds reader limit".into());
         }
+        // Relative, so a buffered reader moves within its buffer instead of
+        // discarding it (the metadata skips ~300k strings per model).
+        let step = i64::try_from(bytes).map_err(|_| "GGUF skip too large")?;
         self.source
-            .seek(SeekFrom::Start(end))
+            .seek_relative(step)
             .map_err(|e| format!("GGUF seek failed: {e}"))?;
         self.position = end;
         Ok(())

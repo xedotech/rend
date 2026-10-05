@@ -13,7 +13,6 @@
 
 use crate::gguf_index::{self, Index};
 use std::collections::HashMap;
-use std::fs::File;
 use std::path::Path;
 
 const MAX_VOCAB: u64 = 2_000_000;
@@ -259,7 +258,7 @@ impl GgufBpe {
         // Pass 1: vocab strings -> shared arena + sorted-by-bytes id index.
         // (No HashMap: peak commit stays low so the enforced ceiling can be
         // tight.)
-        let file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
+        let file = gguf_index::open_buffered(path)?;
         let mut tok_arena: Vec<u8> = Vec::new();
         let mut tok_spans: Vec<(u32, u32)> = Vec::with_capacity(token_count as usize);
         gguf_index::visit_tokens(file, index, |id, token| {
@@ -302,7 +301,7 @@ impl GgufBpe {
         }
 
         // Pass 2: merges -> sorted table.
-        let file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
+        let file = gguf_index::open_buffered(path)?;
         let mut merge_rows: Vec<(u64, u32, u32)> = Vec::with_capacity(merge_count as usize);
         let mut merged_buf = Vec::with_capacity(2 * MAX_TOKEN_CHARS);
         gguf_index::visit_merges(file, index, |rank, entry| {
@@ -358,7 +357,7 @@ impl GgufBpe {
         let mut specials: Vec<(u32, Box<str>)> = Vec::new();
         if let Some(type_info) = index.tokenizer_types.as_ref() {
             if type_info.count == token_count {
-                let file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
+                let file = gguf_index::open_buffered(path)?;
                 for (id, t) in gguf_index::read_token_types(file, index)?
                     .into_iter()
                     .enumerate()

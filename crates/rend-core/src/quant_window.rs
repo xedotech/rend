@@ -525,7 +525,10 @@ pub struct WindowModel {
 impl WindowModel {
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut file = File::open(path).map_err(|e| format!("GGUF open failed: {e}"))?;
-        let index = gguf_index::read_from(&mut file)?;
+        let index = gguf_index::read_from(std::io::BufReader::with_capacity(
+            gguf_index::READ_BUFFER,
+            &mut file,
+        ))?;
         let file_bytes = index.file_bytes;
         // Read-only whole-file map: encoded rows then cost zero syscalls and
         // zero copies. `REND_NO_MMAP` forces the read-window path (fallback
