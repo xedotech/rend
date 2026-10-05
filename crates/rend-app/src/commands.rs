@@ -228,13 +228,15 @@ pub fn send(app: AppHandle, state: State<'_, AppState>, text: String) -> Reply<S
     inner.saved.active_session(now);
     let index = inner.saved.active;
     let session_id = inner.saved.sessions[index].id;
-    // Qwen3 reasons in a <think> block before answering unless the answer
-    // starts with an empty one, which is its own template's "thinking off".
-    // At a second or more per token on a PC like this, that reasoning costs
-    // minutes and can use up the whole answer length, so chat answers directly.
+    // Qwen3 and Qwen3.5 reason in a <think> block before answering unless
+    // the answer starts with an empty one, which is their template's
+    // "thinking off". At a second or more per token on a PC like this, that
+    // reasoning costs minutes and can use up the whole answer length, so
+    // chat answers directly.
     let skip_thinking = matches!(
         library::inspect(Path::new(&model)),
-        library::ModelKind::Model { ref architecture, .. } if architecture == "qwen3"
+        library::ModelKind::Model { ref architecture, .. }
+            if matches!(architecture.as_str(), "qwen3" | "qwen3moe" | "qwen35" | "qwen35moe")
     );
     let answer_start = if skip_thinking {
         "<|im_start|>assistant\n<think>\n\n</think>\n\n"
