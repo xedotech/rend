@@ -1479,10 +1479,13 @@ fn apply_rope(
         return Err("invalid RoPE head width".into());
     }
     let half = head_dim / 2;
+    // The same angles serve every head: compute each once per call (the
+    // identical expressions, so results do not change).
+    let angles: Vec<(f32, f32)> = (0..half)
+        .map(|pair| (position as f32 * base.powf(-((2 * pair) as f32) / head_dim as f32)).sin_cos())
+        .collect();
     for head in values.chunks_exact_mut(head_dim) {
-        for pair in 0..half {
-            let theta = position as f32 * base.powf(-((2 * pair) as f32) / head_dim as f32);
-            let (sin, cos) = theta.sin_cos();
+        for (pair, &(sin, cos)) in angles.iter().enumerate() {
             let left = head[pair];
             let right = head[pair + half];
             head[pair] = left * cos - right * sin;
