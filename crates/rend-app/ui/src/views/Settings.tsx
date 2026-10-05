@@ -110,7 +110,7 @@ export function SettingsView() {
             )}
             {section === "engines" && (
               <>
-                <Row title="Rend engine" help="Built in. Runs Qwen2 models inside a memory limit. A few seconds per token.">
+                <Row title="Rend engine" help="Built in. Runs Qwen2 and Qwen3 models inside a memory limit you set.">
                   {s.engine === "rend" ? (
                     <Pill tone="ok">Active</Pill>
                   ) : (

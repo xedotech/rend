@@ -350,7 +350,7 @@ export function ChatView() {
             <Composer placeholder="Ask a follow-up" />
             <div className="mt-2 text-center text-[11.5px] text-text-3">
               {snap.saved.engine === "rend"
-                ? "Answers each question on its own · a few seconds per token"
+                ? "Answers each question on its own · runs inside your memory limit"
                 : snap.platform === "windows"
                   ? snap.saved.engine_limit_mib > 0
                     ? `llama.cpp · memory limited to ${snap.saved.engine_limit_mib} MiB by Rend`
