@@ -22,6 +22,17 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(app::AppState::load())
+        .setup(|app| {
+            // Start reading the chosen model into RAM now, so the first
+            // question doesn't wait on the disk.
+            use tauri::Manager;
+            let state = app.state::<app::AppState>();
+            let inner = state.lock();
+            if inner.saved.engine == store::EngineChoice::Rend {
+                chat_run::preload(&inner.saved.model);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
             commands::update_settings,

@@ -9,6 +9,61 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// Physical memory the OS could hand out right now without paging anything
+/// (free plus reclaimable cache), or `None` where it can't be read.
+pub fn available_ram() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatus {
+            length: u32,
+            memory_load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page_file: u64,
+            avail_page_file: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended_virtual: u64,
+        }
+        extern "system" {
+            fn GlobalMemoryStatusEx(buffer: *mut MemoryStatus) -> i32;
+        }
+        let mut status = MemoryStatus {
+            length: std::mem::size_of::<MemoryStatus>() as u32,
+            memory_load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page_file: 0,
+            avail_page_file: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended_virtual: 0,
+        };
+        // SAFETY: a correctly sized MEMORYSTATUSEX with `length` set.
+        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.avail_phys)
+    }
+    #[cfg(not(windows))]
+    {
+        let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+        let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kib * 1024)
+    }
+}
+
+/// Progress of [`MappedFile::warm_in_background`].
+#[derive(Debug, Default)]
+pub struct Warmup {
+    /// Bytes from the start of the file already read into RAM.
+    pub bytes: AtomicU64,
+    /// The pass finished (or stopped because the model closed).
+    pub done: AtomicBool,
+    /// Every page was locked in RAM afterwards.
+    pub locked: AtomicBool,
+}
 
 /// A read-only view of an entire file. `Send + Sync` is sound: the mapping
 /// is read-only, file-backed, and never written through this handle.
@@ -73,6 +128,118 @@ impl MappedFile {
         // only advises the kernel about memory it then skips or re-reads.
         let start = unsafe { self.ptr.add(offset as usize) } as usize;
         let _ = prefetcher().try_send((start, len));
+    }
+
+    /// Reads the whole file into RAM on a background thread, front to back,
+    /// in large sequential requests. Decoding touches every weight once per
+    /// token in file order; left to page faults, a cold model arrives in
+    /// small scattered reads (measured on a SATA SSD: ~90 MB/s and half the
+    /// warm speed for Qwen3-4B), while one streamed pass runs at the disk's
+    /// sequential rate. The thread holds only a weak reference, so dropping
+    /// the model stops it. With `then_lock`, the pages are then locked in
+    /// RAM ([`lock_in_ram`](Self::lock_in_ram)). The returned state reports
+    /// progress.
+    pub fn warm_in_background(
+        self: &std::sync::Arc<Self>,
+        then_lock: bool,
+    ) -> std::sync::Arc<Warmup> {
+        let warmed = std::sync::Arc::new(Warmup::default());
+        let progress = warmed.clone();
+        let weak = std::sync::Arc::downgrade(self);
+        let _ = std::thread::Builder::new()
+            .name("rend-warm".into())
+            .spawn(move || {
+                const STEP: usize = 32 << 20;
+                let mut offset = 0_usize;
+                let mut hinted = 0_usize;
+                while let Some(map) = weak.upgrade() {
+                    if offset >= map.len {
+                        break;
+                    }
+                    // Keep one step of read-ahead queued behind the touch.
+                    while hinted < map.len && hinted < offset + 2 * STEP {
+                        let len = STEP.min(map.len - hinted);
+                        // SAFETY: hinted < len, so the range is in the map.
+                        prefetch_range(unsafe { map.ptr.add(hinted) }, len);
+                        hinted += len;
+                    }
+                    let len = STEP.min(map.len - offset);
+                    // One read per page faults it into this process's
+                    // working set (a soft fault once the hint has landed).
+                    let mut sum = 0_u8;
+                    for page in (offset..offset + len).step_by(4096) {
+                        // SAFETY: page < len, inside the live mapping.
+                        sum = sum.wrapping_add(unsafe { map.ptr.add(page).read_volatile() });
+                    }
+                    std::hint::black_box(sum);
+                    offset += len;
+                    progress.bytes.store(offset as u64, Ordering::Relaxed);
+                }
+                if then_lock {
+                    if let Some(map) = weak.upgrade() {
+                        progress.locked.store(map.lock_in_ram(), Ordering::Relaxed);
+                    }
+                }
+                progress.done.store(true, Ordering::Release);
+            });
+        warmed
+    }
+
+    /// Asks the OS to keep every page of the file in RAM until the mapping
+    /// closes (`VirtualLock` / `mlock`), so memory pressure from other apps
+    /// can't push weights back to disk mid-answer. Raises the process's
+    /// minimum working set by the file size first, as Windows requires.
+    /// Faults the whole file in, so call it from a background thread.
+    /// Returns false when the OS refuses (quota, privileges, low memory).
+    pub fn lock_in_ram(&self) -> bool {
+        #[cfg(windows)]
+        {
+            extern "system" {
+                fn GetCurrentProcess() -> *mut core::ffi::c_void;
+                fn GetProcessWorkingSetSize(
+                    process: *mut core::ffi::c_void,
+                    min: *mut usize,
+                    max: *mut usize,
+                ) -> i32;
+                fn SetProcessWorkingSetSize(
+                    process: *mut core::ffi::c_void,
+                    min: usize,
+                    max: usize,
+                ) -> i32;
+                fn VirtualLock(address: *const core::ffi::c_void, size: usize) -> i32;
+            }
+            // SAFETY: queries/sets this process's own working-set limits and
+            // locks a range that is exactly the live mapping.
+            unsafe {
+                let process = GetCurrentProcess();
+                let (mut min, mut max) = (0_usize, 0_usize);
+                if GetProcessWorkingSetSize(process, &mut min, &mut max) == 0 {
+                    return false;
+                }
+                let slack = 64 << 20;
+                if SetProcessWorkingSetSize(
+                    process,
+                    min.saturating_add(self.len + slack),
+                    max.saturating_add(self.len + slack),
+                ) == 0
+                {
+                    return false;
+                }
+                VirtualLock(self.ptr as *const core::ffi::c_void, self.len) != 0
+            }
+        }
+        #[cfg(unix)]
+        {
+            extern "C" {
+                fn mlock(addr: *const core::ffi::c_void, len: usize) -> i32;
+            }
+            // SAFETY: the range is exactly the live mapping.
+            unsafe { mlock(self.ptr as *const core::ffi::c_void, self.len) == 0 }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            false
+        }
     }
 
     /// Prefetch an absolute pointer range belonging to a live mapping.

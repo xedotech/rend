@@ -329,9 +329,16 @@ fn ai_rend(
     };
     let tracker =
         BudgetTracker::new(MemoryPlane::Dram, budget_bytes).map_err(|e| format!("{e:?}"))?;
+    let opening = Instant::now();
     let mut model = quant_window::WindowModel::open(path)?;
     model.set_reference_activation_rounding(true);
+    let opened = opening.elapsed();
     let tokenizer = GgufBpe::load(model.index(), path)?;
+    eprintln!(
+        "rend-startup open_ms={} tokenizer_ms={}",
+        opened.as_millis(),
+        (opening.elapsed() - opened).as_millis()
+    );
     // Optional speculative-decoding draft: must share the target's
     // vocabulary byte-for-byte or its token IDs mean different text.
     let mut draft = match &draft_model {
@@ -473,6 +480,24 @@ fn ai_rend(
         result.kv_bytes,
         tracker.peak()
     );
+    let ram = model.ram_plan();
+    let mib = |b: u64| b >> 20;
+    let free = ram
+        .available_at_open
+        .map_or("unknown".to_string(), |b| format!("{} MiB", mib(b)));
+    if ram.resident() {
+        eprintln!(
+            "weights: held in RAM ({} of {} MiB read in{}; {free} free at open)",
+            mib(ram.warmed_bytes()),
+            mib(ram.file_bytes),
+            if ram.locked() { ", locked" } else { "" }
+        );
+    } else {
+        eprintln!(
+            "weights: streamed from disk ({} MiB model; {free} free at open)",
+            mib(ram.file_bytes)
+        );
+    }
     if let Some(stats) = &spec {
         eprintln!(
             "speculation: k={} rounds={} drafted={} accepted={} mean_accepted={:.2}/round",

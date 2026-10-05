@@ -105,29 +105,76 @@ pub fn explain_rend_error(error: &str, limit_bytes: u64) -> String {
     }
 }
 
-/// The last model's tokenizer, kept between answers: loading one parses
-/// ~151k vocabulary entries and merges (about a second), while the model
-/// itself reopens in milliseconds. Keyed by path, size and modified time,
-/// so a replaced file is reloaded.
-fn cached_tokenizer(
-    model: &quant_window::WindowModel,
-    path: &Path,
-) -> Result<Arc<GgufBpe>, String> {
-    type Key = (PathBuf, u64, Option<std::time::SystemTime>);
-    static CACHE: Mutex<Option<(Key, Arc<GgufBpe>)>> = Mutex::new(None);
+/// The last model used, kept open between answers. Reopening the file is
+/// cheap, but closing it releases the weights from this process: the next
+/// answer then faults all of them back in (~600k page faults for a 2.4 GB
+/// model, seconds on a busy 8 GB PC, minutes of disk reads if Windows had
+/// reused that RAM). Holding the mapping keeps the weights in RAM for as
+/// long as the OS can spare it; the tokenizer (about a second to parse)
+/// rides along. Keyed by path, size and modified time, so a replaced file
+/// is reloaded.
+struct Loaded {
+    key: ModelKey,
+    /// `None` while an answer is using it.
+    model: Option<quant_window::WindowModel>,
+    tokenizer: Arc<GgufBpe>,
+}
+
+type ModelKey = (PathBuf, u64, Option<std::time::SystemTime>);
+
+static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
+
+fn model_key(path: &Path) -> Result<ModelKey, String> {
     let meta = std::fs::metadata(path).map_err(|e| format!("Couldn't read the model file: {e}"))?;
-    let key: Key = (path.to_path_buf(), meta.len(), meta.modified().ok());
-    let mut cache = CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((cached, tokenizer)) = cache.as_ref() {
-        if *cached == key {
-            return Ok(tokenizer.clone());
-        }
+    Ok((path.to_path_buf(), meta.len(), meta.modified().ok()))
+}
+
+/// Takes the kept model if it is this file, else opens it (which starts
+/// reading it into RAM when it fits; see `WindowModel::open`).
+fn checkout(path: &Path) -> Result<(quant_window::WindowModel, Arc<GgufBpe>), String> {
+    let key = model_key(path)?;
+    let mut loaded = LOADED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(kept) = loaded.as_mut().filter(|l| l.key == key) {
+        let tokenizer = kept.tokenizer.clone();
+        let model = match kept.model.take() {
+            Some(model) => model,
+            None => quant_window::WindowModel::open(path)?,
+        };
+        return Ok((model, tokenizer));
     }
+    // A different model: let the old one go before mapping the new one.
+    *loaded = None;
+    let model = quant_window::WindowModel::open(path)?;
     let tokenizer = Arc::new(GgufBpe::load(model.index(), path)?);
-    *cache = Some((key, tokenizer.clone()));
-    Ok(tokenizer)
+    *loaded = Some(Loaded {
+        key,
+        model: None,
+        tokenizer: tokenizer.clone(),
+    });
+    Ok((model, tokenizer))
+}
+
+/// Returns a model after an answer so the next one starts warm.
+fn checkin(path: &Path, model: quant_window::WindowModel) {
+    let Ok(key) = model_key(path) else { return };
+    let mut loaded = LOADED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(kept) = loaded.as_mut().filter(|l| l.key == key) {
+        kept.model.get_or_insert(model);
+    }
+}
+
+/// Opens `path` in the background so its weights are already in RAM when
+/// the first question arrives. Errors are left for the answer to report.
+pub fn preload(path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    let path = PathBuf::from(path);
+    thread::spawn(move || {
+        if let Ok((model, _)) = checkout(&path) {
+            checkin(&path, model);
+        }
+    });
 }
 
 fn rend_decode(
@@ -138,7 +185,7 @@ fn rend_decode(
     cancel: &AtomicBool,
     tx: &Sender<ChatEvent>,
 ) -> Result<usize, String> {
-    let mut model = quant_window::WindowModel::open(model_path)?;
+    let (mut model, tokenizer) = checkout(model_path)?;
     let architecture = model.index().architecture.clone();
     if architecture != "qwen2" && architecture != "qwen3" {
         return Err(format!(
@@ -146,7 +193,22 @@ fn rend_decode(
         ));
     }
     model.set_reference_activation_rounding(true);
-    let tokenizer = cached_tokenizer(&model, model_path)?;
+    let answer = answer_with(
+        &mut model, &tokenizer, prompt, max_tokens, tracker, cancel, tx,
+    );
+    checkin(model_path, model);
+    answer
+}
+
+fn answer_with(
+    model: &mut quant_window::WindowModel,
+    tokenizer: &GgufBpe,
+    prompt: &str,
+    max_tokens: usize,
+    tracker: &BudgetTracker,
+    cancel: &AtomicBool,
+    tx: &Sender<ChatEvent>,
+) -> Result<usize, String> {
     let ids: Vec<usize> = tokenizer
         .encode(prompt)?
         .into_iter()
@@ -159,7 +221,7 @@ fn rend_decode(
     let _ = tx.send(ChatEvent::Prompt(0, total));
     let mut pending = Vec::new();
     let result = qwen_window::generate_greedy_observed(
-        &mut model,
+        model,
         &ids,
         max_tokens,
         tracker,

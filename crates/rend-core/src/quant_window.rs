@@ -520,6 +520,43 @@ pub struct WindowModel {
     pool: RowPool,
     index: Index,
     reference_activation_rounding: bool,
+    ram: RamPlan,
+}
+
+/// Whether the weights are being held in RAM or streamed from disk, decided
+/// once at open from the memory the OS has free. Shown in Proof and the app
+/// so speed differences are explained, not hidden.
+#[derive(Clone, Debug)]
+pub struct RamPlan {
+    pub file_bytes: u64,
+    /// Free physical memory when the model opened, if readable.
+    pub available_at_open: Option<u64>,
+    /// The whole file is being read into RAM; `None` = streamed from disk
+    /// (too big for free RAM, no mapping, or `REND_RAM=stream`).
+    pub warmup: Option<std::sync::Arc<crate::mmap::Warmup>>,
+}
+
+/// Free RAM left untouched for the OS and other apps when deciding to hold
+/// a model in memory.
+pub const RAM_HEADROOM: u64 = 768 << 20;
+
+impl RamPlan {
+    pub fn resident(&self) -> bool {
+        self.warmup.is_some()
+    }
+
+    /// Bytes of the model read into RAM so far.
+    pub fn warmed_bytes(&self) -> u64 {
+        self.warmup
+            .as_ref()
+            .map_or(0, |w| w.bytes.load(Ordering::Relaxed))
+    }
+
+    pub fn locked(&self) -> bool {
+        self.warmup
+            .as_ref()
+            .is_some_and(|w| w.locked.load(Ordering::Relaxed))
+    }
 }
 
 impl WindowModel {
@@ -539,6 +576,29 @@ impl WindowModel {
             crate::mmap::MappedFile::open(path)
                 .ok()
                 .map(std::sync::Arc::new)
+        };
+        // Hold the weights in RAM when they fit with headroom to spare:
+        // one sequential read now instead of scattered page faults on every
+        // token. Larger models stay streamed (per-call read-ahead below).
+        // `REND_RAM=stream|hold|lock` overrides the automatic choice.
+        let available_at_open = crate::mmap::available_ram();
+        let fits =
+            available_at_open.is_some_and(|free| free >= file_bytes.saturating_add(RAM_HEADROOM));
+        let mode = std::env::var("REND_RAM").unwrap_or_default();
+        let (hold, lock) = match mode.as_str() {
+            "stream" => (false, false),
+            "hold" => (true, false),
+            "lock" => (true, true),
+            _ => (fits, false),
+        };
+        let warmup = match &map {
+            Some(m) if hold => Some(m.warm_in_background(lock)),
+            _ => None,
+        };
+        let ram = RamPlan {
+            file_bytes,
+            available_at_open,
+            warmup,
         };
         // One worker per additional logical CPU beyond the caller, bounded
         // by MATVEC_MAX_THREADS. A zero-worker pool falls back to serial.
@@ -566,7 +626,13 @@ impl WindowModel {
             pool: RowPool::spawn(workers),
             index,
             reference_activation_rounding: false,
+            ram,
         })
+    }
+
+    /// How the weights are held: in RAM or streamed from disk.
+    pub fn ram_plan(&self) -> &RamPlan {
+        &self.ram
     }
 
     /// Returns the `len` encoded bytes at `offset` through the mapping when

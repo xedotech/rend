@@ -117,6 +117,9 @@ pub fn update_settings(state: State<'_, AppState>, patch: SettingsPatch) -> Repl
         s.genperf_priority = v;
     }
     state.persist(&inner);
+    if patch.engine == Some(EngineChoice::Rend) {
+        chat_run::preload(&inner.saved.model);
+    }
     Ok(inner.snapshot())
 }
 
@@ -534,6 +537,9 @@ pub fn use_model(state: State<'_, AppState>, path: String) -> Reply<Snapshot> {
     }
     inner.saved.model = path;
     state.persist(&inner);
+    if inner.saved.engine == EngineChoice::Rend {
+        chat_run::preload(&inner.saved.model);
+    }
     Ok(inner.snapshot())
 }
 
@@ -608,6 +614,9 @@ pub fn download_model(app: AppHandle, state: State<'_, AppState>) -> Reply<Snaps
                 Ok(path) => {
                     if inner.chat.is_none() {
                         inner.saved.model = path.display().to_string();
+                        if inner.saved.engine == EngineChoice::Rend {
+                            chat_run::preload(&inner.saved.model);
+                        }
                     }
                     "Downloaded and verified against the publisher's fingerprint.".to_string()
                 }
