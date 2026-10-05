@@ -492,6 +492,14 @@ fn ai_rend(
             mib(ram.file_bytes),
             if ram.locked() { ", locked" } else { "" }
         );
+    } else if ram.held_bytes > 0 {
+        eprintln!(
+            "weights: first {} of {} MiB pinned in RAM{} ({} read in), rest streamed from disk; {free} free at open",
+            mib(ram.held_bytes),
+            mib(ram.file_bytes),
+            if ram.locked() { "" } else { " (lock refused)" },
+            mib(ram.warmed_bytes())
+        );
     } else {
         eprintln!(
             "weights: streamed from disk ({} MiB model; {free} free at open)",

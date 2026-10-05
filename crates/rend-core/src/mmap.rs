@@ -136,13 +136,16 @@ impl MappedFile {
     /// small scattered reads (measured on a SATA SSD: ~90 MB/s and half the
     /// warm speed for Qwen3-4B), while one streamed pass runs at the disk's
     /// sequential rate. The thread holds only a weak reference, so dropping
-    /// the model stops it. With `then_lock`, the pages are then locked in
-    /// RAM ([`lock_in_ram`](Self::lock_in_ram)). The returned state reports
-    /// progress.
+    /// the model stops it. Only the first `bytes` of the file are read (all
+    /// of it when that exceeds the file). With `then_lock`, those pages are
+    /// then locked in RAM ([`lock_in_ram`](Self::lock_in_ram)). The returned
+    /// state reports progress.
     pub fn warm_in_background(
         self: &std::sync::Arc<Self>,
+        bytes: u64,
         then_lock: bool,
     ) -> std::sync::Arc<Warmup> {
+        let end = usize::try_from(bytes).unwrap_or(usize::MAX).min(self.len);
         let warmed = std::sync::Arc::new(Warmup::default());
         let progress = warmed.clone();
         let weak = std::sync::Arc::downgrade(self);
@@ -153,17 +156,17 @@ impl MappedFile {
                 let mut offset = 0_usize;
                 let mut hinted = 0_usize;
                 while let Some(map) = weak.upgrade() {
-                    if offset >= map.len {
+                    if offset >= end {
                         break;
                     }
                     // Keep one step of read-ahead queued behind the touch.
-                    while hinted < map.len && hinted < offset + 2 * STEP {
-                        let len = STEP.min(map.len - hinted);
+                    while hinted < end && hinted < offset + 2 * STEP {
+                        let len = STEP.min(end - hinted);
                         // SAFETY: hinted < len, so the range is in the map.
                         prefetch_range(unsafe { map.ptr.add(hinted) }, len);
                         hinted += len;
                     }
-                    let len = STEP.min(map.len - offset);
+                    let len = STEP.min(end - offset);
                     // One read per page faults it into this process's
                     // working set (a soft fault once the hint has landed).
                     let mut sum = 0_u8;
@@ -177,7 +180,9 @@ impl MappedFile {
                 }
                 if then_lock {
                     if let Some(map) = weak.upgrade() {
-                        progress.locked.store(map.lock_in_ram(), Ordering::Relaxed);
+                        progress
+                            .locked
+                            .store(map.lock_in_ram(end), Ordering::Relaxed);
                     }
                 }
                 progress.done.store(true, Ordering::Release);
@@ -185,13 +190,14 @@ impl MappedFile {
         warmed
     }
 
-    /// Asks the OS to keep every page of the file in RAM until the mapping
-    /// closes (`VirtualLock` / `mlock`), so memory pressure from other apps
-    /// can't push weights back to disk mid-answer. Raises the process's
-    /// minimum working set by the file size first, as Windows requires.
-    /// Faults the whole file in, so call it from a background thread.
+    /// Asks the OS to keep the first `bytes` of the file in RAM until the
+    /// mapping closes (`VirtualLock` / `mlock`), so memory pressure from
+    /// other apps can't push those weights back to disk mid-answer. Raises
+    /// the process's minimum working set by that much first, as Windows
+    /// requires. Faults the range in, so call it from a background thread.
     /// Returns false when the OS refuses (quota, privileges, low memory).
-    pub fn lock_in_ram(&self) -> bool {
+    pub fn lock_in_ram(&self, bytes: usize) -> bool {
+        let len = bytes.min(self.len);
         #[cfg(windows)]
         {
             extern "system" {
@@ -209,7 +215,7 @@ impl MappedFile {
                 fn VirtualLock(address: *const core::ffi::c_void, size: usize) -> i32;
             }
             // SAFETY: queries/sets this process's own working-set limits and
-            // locks a range that is exactly the live mapping.
+            // locks a range inside the live mapping.
             unsafe {
                 let process = GetCurrentProcess();
                 let (mut min, mut max) = (0_usize, 0_usize);
@@ -219,13 +225,13 @@ impl MappedFile {
                 let slack = 64 << 20;
                 if SetProcessWorkingSetSize(
                     process,
-                    min.saturating_add(self.len + slack),
-                    max.saturating_add(self.len + slack),
+                    min.saturating_add(len + slack),
+                    max.saturating_add(len + slack),
                 ) == 0
                 {
                     return false;
                 }
-                VirtualLock(self.ptr as *const core::ffi::c_void, self.len) != 0
+                VirtualLock(self.ptr as *const core::ffi::c_void, len) != 0
             }
         }
         #[cfg(unix)]
@@ -233,11 +239,12 @@ impl MappedFile {
             extern "C" {
                 fn mlock(addr: *const core::ffi::c_void, len: usize) -> i32;
             }
-            // SAFETY: the range is exactly the live mapping.
-            unsafe { mlock(self.ptr as *const core::ffi::c_void, self.len) == 0 }
+            // SAFETY: the range lies inside the live mapping.
+            unsafe { mlock(self.ptr as *const core::ffi::c_void, len) == 0 }
         }
         #[cfg(not(any(windows, unix)))]
         {
+            let _ = len;
             false
         }
     }

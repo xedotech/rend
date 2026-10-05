@@ -521,6 +521,10 @@ pub struct WindowModel {
     index: Index,
     reference_activation_rounding: bool,
     ram: RamPlan,
+    /// File offset up to which streamed weights have been asked for ahead
+    /// of compute (see `read_ahead`).
+    read_ahead_until: u64,
+    read_ahead_window: u64,
 }
 
 /// Whether the weights are being held in RAM or streamed from disk, decided
@@ -531,8 +535,11 @@ pub struct RamPlan {
     pub file_bytes: u64,
     /// Free physical memory when the model opened, if readable.
     pub available_at_open: Option<u64>,
-    /// The whole file is being read into RAM; `None` = streamed from disk
-    /// (too big for free RAM, no mapping, or `REND_RAM=stream`).
+    /// Bytes from the start of the file held in RAM: all of it when the
+    /// model fits, a pinned front slice for an oversized model, else 0.
+    /// The rest streams from disk with read-ahead.
+    pub held_bytes: u64,
+    /// Progress of reading the held bytes in; `None` = nothing held.
     pub warmup: Option<std::sync::Arc<crate::mmap::Warmup>>,
 }
 
@@ -540,9 +547,18 @@ pub struct RamPlan {
 /// a model in memory.
 pub const RAM_HEADROOM: u64 = 768 << 20;
 
+/// How far past the weights in use a streamed model is read ahead. Off by
+/// default: on Qwen3-8B Q4_K_M (4.8 GB) with ~1.8 GB free on an 8 GB PC,
+/// 256 MiB of read-ahead cut decode from 0.23 to 0.07 tok/s and raised
+/// page faults from 3.0M to 8.0M — with RAM that short, pages read early
+/// evict pages the current layer still needs. `REND_READ_AHEAD_MIB` turns
+/// it on for machines with more slack.
+const READ_AHEAD: u64 = 0;
+
 impl RamPlan {
+    /// The whole model is held in RAM.
     pub fn resident(&self) -> bool {
-        self.warmup.is_some()
+        self.warmup.is_some() && self.held_bytes >= self.file_bytes
     }
 
     /// Bytes of the model read into RAM so far.
@@ -584,20 +600,35 @@ impl WindowModel {
         let available_at_open = crate::mmap::available_ram();
         let fits =
             available_at_open.is_some_and(|free| free >= file_bytes.saturating_add(RAM_HEADROOM));
+        // `pin` (oversized models) locks the largest front slice that free
+        // RAM allows, `pin:<MiB>` a set size. Experimental, never automatic:
+        // on Qwen3-8B (4.8 GB, 8 GB PC) a 1 GiB pin decoded at 0.05-0.08
+        // tok/s vs 0.07-0.11 streamed — the OS cache serves the unpinned
+        // rest better than a fixed slice plus a smaller cache does.
         let mode = std::env::var("REND_RAM").unwrap_or_default();
-        let (hold, lock) = match mode.as_str() {
-            "stream" => (false, false),
-            "hold" => (true, false),
-            "lock" => (true, true),
-            _ => (fits, false),
+        let spare = available_at_open.map_or(0, |free| free.saturating_sub(RAM_HEADROOM));
+        let (held_bytes, lock) = match mode.as_str() {
+            "stream" => (0, false),
+            "hold" => (file_bytes, false),
+            "lock" => (file_bytes, true),
+            "pin" => (spare.min(file_bytes), true),
+            m if m.starts_with("pin:") => (
+                m[4..]
+                    .parse::<u64>()
+                    .map_or(0, |mib| (mib << 20).min(file_bytes)),
+                true,
+            ),
+            _ if fits => (file_bytes, false),
+            _ => (0, false),
         };
-        let warmup = match &map {
-            Some(m) if hold => Some(m.warm_in_background(lock)),
-            _ => None,
+        let (held_bytes, warmup) = match &map {
+            Some(m) if held_bytes > 0 => (held_bytes, Some(m.warm_in_background(held_bytes, lock))),
+            _ => (0, None),
         };
         let ram = RamPlan {
             file_bytes,
             available_at_open,
+            held_bytes,
             warmup,
         };
         // One worker per additional logical CPU beyond the caller, bounded
@@ -627,12 +658,47 @@ impl WindowModel {
             index,
             reference_activation_rounding: false,
             ram,
+            read_ahead_until: 0,
+            read_ahead_window: std::env::var("REND_READ_AHEAD_MIB")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .map_or(READ_AHEAD, |mib| mib << 20),
         })
     }
 
     /// How the weights are held: in RAM or streamed from disk.
     pub fn ram_plan(&self) -> &RamPlan {
         &self.ram
+    }
+
+    /// For weights not held in RAM: asks for the file range just past this
+    /// call's tensors, so the next layers stream in while this one computes.
+    /// GGUF stores layers in the order a token visits them, so "further in
+    /// the file" is "needed soon". Each byte is requested once per pass; a
+    /// call earlier in the file than the last request starts a new pass.
+    fn read_ahead(&mut self, tensors: &[TensorRows]) {
+        let Some(map) = &self.map else { return };
+        if self.ram.resident() {
+            return;
+        }
+        let Some(end) = tensors
+            .iter()
+            .map(|t| t.tensor.offset + (t.rows * t.row_bytes) as u64)
+            .max()
+        else {
+            return;
+        };
+        let start = tensors.iter().map(|t| t.tensor.offset).min().unwrap_or(end);
+        if start + READ_AHEAD < self.read_ahead_until {
+            self.read_ahead_until = 0;
+        }
+        let window = self.read_ahead_window;
+        let from = end.max(self.read_ahead_until).max(self.ram.held_bytes);
+        let to = (end + window).min(self.ram.file_bytes);
+        if to > from {
+            map.prefetch_async(from, (to - from) as usize);
+            self.read_ahead_until = to;
+        }
     }
 
     /// Returns the `len` encoded bytes at `offset` through the mapping when
@@ -799,6 +865,7 @@ impl WindowModel {
                 m.prefetch_async(tr.tensor.offset, tr.rows * tr.row_bytes);
             }
         }
+        self.read_ahead(&tensor_rows);
         SETUP_STAGE_NANOS[3].fetch_add(stage.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let threads = matvec_threads(flat_rows, columns);
         let map = self.map.as_deref().map(crate::mmap::MappedFile::as_slice);

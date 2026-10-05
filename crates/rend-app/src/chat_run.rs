@@ -65,8 +65,8 @@ pub fn start_rend(
         thread::spawn(move || {
             let started = Instant::now();
             let event = match rend_decode(&model, &prompt, max_tokens, &tracker, &stop, &tx) {
-                Ok(tokens) => ChatEvent::Finished(format!(
-                    "{tokens} tokens · {} · held at most {}{}",
+                Ok((tokens, weights)) => ChatEvent::Finished(format!(
+                    "{tokens} tokens · {} · held at most {} · {weights}{}",
                     duration(started.elapsed()),
                     bytes(tracker.peak()),
                     // Hitting the cap means the reply was cut, not finished.
@@ -184,7 +184,7 @@ fn rend_decode(
     tracker: &BudgetTracker,
     cancel: &AtomicBool,
     tx: &Sender<ChatEvent>,
-) -> Result<usize, String> {
+) -> Result<(usize, String), String> {
     let (mut model, tokenizer) = checkout(model_path)?;
     let architecture = model.index().architecture.clone();
     if architecture != "qwen2" && architecture != "qwen3" {
@@ -196,8 +196,24 @@ fn rend_decode(
     let answer = answer_with(
         &mut model, &tokenizer, prompt, max_tokens, tracker, cancel, tx,
     );
+    let weights = weights_note(model.ram_plan());
     checkin(model_path, model);
-    answer
+    answer.map(|tokens| (tokens, weights))
+}
+
+/// Where the weights came from, for the answer's footer: an answer that
+/// streamed from disk is slower, and the user can do something about it.
+fn weights_note(plan: &quant_window::RamPlan) -> String {
+    if plan.resident() {
+        "model in RAM".into()
+    } else if plan.held_bytes > 0 {
+        format!(
+            "{} of the model held in RAM, the rest streamed",
+            bytes(plan.held_bytes)
+        )
+    } else {
+        "model streamed: too little free RAM to hold it".into()
+    }
 }
 
 fn answer_with(
