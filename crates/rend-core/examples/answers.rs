@@ -18,7 +18,7 @@ const QUESTIONS: [&str; 3] = [
 fn main() {
     let path = PathBuf::from(std::env::var("REND_MODEL").expect("set REND_MODEL"));
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let keep = args.first().map_or(true, |m| m == "keep");
+    let keep = args.first().is_none_or(|m| m == "keep");
     let answers: usize = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(3);
     let tokens: usize = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(16);
     let budget = BudgetTracker::new(MemoryPlane::Dram, 4 << 30).unwrap();
